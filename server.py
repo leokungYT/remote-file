@@ -3029,7 +3029,14 @@ function renderHeroDash(kind, comboTotals, grandTotal, perAgent, totalMachines, 
     <div class="pick-panel" style="margin:0 0 18px">
       <div class="pick-head" style="margin-bottom:0">
         <span class="pick-title">🚫 ไฟล์ใน pes/no-hero <span style="color:var(--text-dim); font-weight:400">— ${noHeroTotal.toLocaleString()} ไฟล์ จากเครื่องที่เลือก</span></span>
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer">
+          <input type="checkbox" id="pesNoHeroMove" style="width:auto">
+          <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
+        </label>
         <button class="btn btn-primary" id="pesNoHeroBtn" onclick="pesExportNoHero()" ${noHeroTotal ? '' : 'disabled'}>📦 โหลด no-hero เป็น ZIP</button>
+        <button class="btn" id="pesNoHeroMoveBtn" style="border-color:var(--danger); color:var(--danger)"
+          onclick="pesExportNoHero(true)" ${noHeroTotal ? '' : 'disabled'}
+          title="zip แล้วลบต้นทางทุกเครื่องหลังส่งขึ้น server สำเร็จ (ถามยืนยันก่อน)">📤 ย้ายออกมา</button>
       </div>
       <div id="pesNoHeroProg" style="display:none; margin-top:10px">
         <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px">
@@ -3079,12 +3086,17 @@ function renderHeroDash(kind, comboTotals, grandTotal, perAgent, totalMachines, 
   pesSyncPick();      // ตั้งป้ายบนปุ่มให้ตรงกับโฟลเดอร์ที่ติ๊กไว้
 }
 
-function pesExportNoHero() {
+// forceMove=true มาจากปุ่ม "📤 ย้ายออกมา" (ไม่สนช่องติ๊ก) ส่วนปุ่มโหลดดูจากช่องติ๊ก
+function pesExportNoHero(forceMove) {
+  const move = forceMove === true ? true : !!(document.getElementById('pesNoHeroMove') || {}).checked;
   return rfRunExport({
     mode: 'flat', key: '', subpath: 'no-hero', base: 'pes',
-    scope: _dashScope.hero,
-    label: 'no-hero', fileName: 'no-hero.zip',
-    ui: { btn: 'pesNoHeroBtn', prog: 'pesNoHeroProg', msg: 'pesNoHeroMsg', bar: 'pesNoHeroBar', pct: 'pesNoHeroPct' },
+    scope: _dashScope.hero, move: move,
+    label: (move ? 'move_' : '') + 'no-hero',
+    fileName: (move ? 'move_' : '') + 'no-hero.zip',
+    confirmText: '⚠️ ย้ายไฟล์ทั้งหมดใน pes/no-hero ออกจากเครื่องที่เลือก ?',
+    ui: { btn: forceMove === true ? 'pesNoHeroMoveBtn' : 'pesNoHeroBtn',
+          prog: 'pesNoHeroProg', msg: 'pesNoHeroMsg', bar: 'pesNoHeroBar', pct: 'pesNoHeroPct' },
   });
 }
 
