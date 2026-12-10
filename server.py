@@ -4580,7 +4580,7 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
     const canExport = !p.error && p.exists !== false && p.total > 0 && p.agentId;
     const zipLabel = escHtml(_safeZipName(p.name) + '.zip');
     const btns = canExport
-      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-left:10px">'
+      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-right:12px">'
         + '<button class="btn" id="rgPcBtn_' + idx + '" style="padding:4px 10px; font-size:12px" '
         + 'onclick="rgExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', false)" '
         + 'title="โหลดเฉพาะเครื่อง ' + escAttr(p.name) + ' เป็น ' + zipLabel + ' (ถ้าติ๊ก ย้ายออกมา จะลบต้นทางด้วย)">📦 โหลด</button>'
@@ -4599,7 +4599,7 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
     return '<div class="agent-stat" style="flex-direction:column; align-items:stretch; gap:8px">'
       + '<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">'
       + '<span>🖥️ ' + escHtml(p.name) + '</span>'
-      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + right + btns + '</span>'
+      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + btns + '<span>' + right + '</span></span>'
       + '</div>' + prog + '</div>';
   }).join('');
 
@@ -5827,7 +5827,7 @@ function renderRangerFind(data) {
     const canExport = !p.error && p.exists !== false && p.agentId && (gs.length > 0 || p.matched > 0 || p.total > 0);
     const zipLabel = escHtml(_safeZipName(p.name) + '.zip');
     const btns = canExport
-      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-left:10px">'
+      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-right:12px">'
         + '<button class="btn" id="rfPcBtn_' + idx + '" style="padding:4px 10px; font-size:12px" '
         + 'onclick="rfExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', false)" '
         + (_rfSets.size ? '' : 'disabled ')
@@ -5848,7 +5848,7 @@ function renderRangerFind(data) {
     return '<div class="agent-stat" style="flex-direction:column; align-items:stretch; gap:8px">'
       + '<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">'
       + '<span>🖥️ ' + escHtml(p.name) + '</span>'
-      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + right + btns + '</span>'
+      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + btns + '<span>' + right + '</span></span>'
       + '</div>' + prog + '</div>';
   }).join('');
 
