@@ -1116,6 +1116,9 @@ def _export_cleanup(keep=2):
         allj = sorted(export_jobs.items(), key=lambda kv: kv[1]["created"])
         olds = allj[:-keep] if keep > 0 else allj      # keep=0 = ลบทุกงาน ([:-0] เป็นลิสต์ว่าง ใช้ไม่ได้)
         for job, _info in olds:
+            # อย่าลบงานที่กำลังรันอยู่ (เผื่อกดโหลดหลายเครื่องไล่ๆ กัน)
+            if keep > 0 and _info.get("replied", 0) < _info.get("expect", 0) and (time.time() - _info.get("created", 0)) < 1500:
+                continue
             d = _export_job_dir(job)
             freed += _dir_mb(d)
             shutil.rmtree(d, ignore_errors=True)
@@ -1152,7 +1155,7 @@ def handle_request_export(data):
     agent_ids = data.get("agent_ids") or []
     job = uuid.uuid4().hex[:12]
     label = str(data.get("label") or "export").replace("+", "_")
-    label = "".join(ch for ch in label if ch.isalnum() or ch in "-_")[:60] or "export"
+    label = "".join(ch for ch in label if ch.isalnum() or ch in "-_.")[:60].strip(".") or "export"
 
     pats = [_pat_norm(x) for x in (data.get("pats") or []) if str(x).strip()]
     agent_names = {
@@ -4366,18 +4369,36 @@ async function runBalance(kind) {
   setTimeout(() => { const f = window[cfg.reopen]; if (typeof f === 'function') f(); else openFolderDash(kind); }, 800);
 }
 
+function _safeZipName(name) {
+  return String(name || 'export').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'export';
+}
+function _agentNameById(agentId) {
+  const a = (agentsData || []).find(x => x.agent_id === agentId);
+  return a ? (a.name || a.hostname || a.agent_id) : String(agentId || 'pc');
+}
+function _syncMoveCheck(val, ids) {
+  const on = !!val;
+  (ids || []).forEach(id => { const el = document.getElementById(id); if (el) el.checked = on; });
+}
+
 // โหลดโฟลเดอร์แบนๆ (fast-random / input-id / backup) ของทุกเครื่องรวมเป็น zip เดียว
 // forceMove=true มาจากปุ่ม "📤 ย้ายออกมาทั้งหมด" (ไม่สนช่องติ๊ก) — ปุ่ม "โหลดทั้งหมด" ดูจากช่องติ๊ก fdMove
 function fdExport(kind, forceMove) {
   const cfg = FOLDER_DASH[kind];
   const move = forceMove === true ? true : !!(document.getElementById('fdMove') || {}).checked;
+  const scope = _folderScope[kind];
+  const isSingleRanger = (kind === 'rangerid' && scope && scope !== 'ALL');
+  const pcName = isSingleRanger ? _agentNameById(scope) : '';
+  const safePc = isSingleRanger ? _safeZipName(pcName) : '';
   return rfRunExport({
     mode: 'flat', key: '', move: move,
     subpath: cfg.filesub || cfg.subpath, base: cfg.base,
-    scope: _folderScope[kind],
-    label: (move ? 'move_' : '') + cfg.label,
-    fileName: (move ? 'move_' : '') + cfg.label + '.zip',
-    confirmText: `⚠️ ย้ายไฟล์ทั้งหมดใน ${cfg.label} ออกจากเครื่องที่เลือก ?`,
+    scope: scope,
+    label: isSingleRanger ? safePc : ((move ? 'move_' : '') + cfg.label),
+    fileName: isSingleRanger ? (safePc + '.zip') : ((move ? 'move_' : '') + cfg.label + '.zip'),
+    confirmText: isSingleRanger
+      ? `⚠️ ย้ายไฟล์ทั้งหมดใน ${cfg.label} ออกจากเครื่อง ${pcName} ?`
+      : `⚠️ ย้ายไฟล์ทั้งหมดใน ${cfg.label} ออกจากเครื่องที่เลือก ?`,
     ui: { btn: forceMove === true ? 'fdMoveBtn' : 'fdBtn', prog: 'fdProg', msg: 'fdMsg', bar: 'fdBar', pct: 'fdPct' },
   });
 }
@@ -4403,6 +4424,36 @@ function filterMidCards(q) {
 const RANGER_MAIN_NAMES = ['Reno', 'hina', 'KafkaU', 'Kafka', 'kikoru', 'kikoruU'];
 const RANGER_CFG = { subpath: 'backup-id', base: 'main', label: 'backup-id' };
 let _rangerScope = 'ALL';
+let _rgMoveChecked = false;
+
+// โหลด/ย้ายไฟล์ใน backup-id เฉพาะเครื่องที่เลือก และตั้งชื่อ zip ตามชื่อเครื่อง
+async function rgExportAgent(agentId, agentName, idx, forceMove) {
+  const move = forceMove === true
+    ? true
+    : !!((document.getElementById('rgPcMove') || document.getElementById('fdMove') || {}).checked);
+  const safePc = _safeZipName(agentName);
+  const b1 = document.getElementById('rgPcBtn_' + idx);
+  const b2 = document.getElementById('rgPcMoveBtn_' + idx);
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  try {
+    return await rfRunExport({
+      mode: 'flat', key: '', move: move,
+      subpath: RANGER_CFG.subpath, base: RANGER_CFG.base,
+      scope: agentId,
+      label: safePc,
+      fileName: safePc + '.zip',
+      confirmText: `⚠️ ย้ายไฟล์ทั้งหมดใน ${RANGER_CFG.label} ออกจากเครื่อง ${agentName} ?`,
+      ui: {
+        btn: forceMove === true ? ('rgPcMoveBtn_' + idx) : ('rgPcBtn_' + idx),
+        prog: 'rgPcProg_' + idx, msg: 'rgPcMsg_' + idx, bar: 'rgPcBar_' + idx, pct: 'rgPcPct_' + idx,
+      },
+    });
+  } finally {
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
+  }
+}
 
 // นับ id ในโฟลเดอร์ main/backup-id ของเครื่องนั้น (ไม่ throw — คืน object เสมอ)
 function countRangerOnAgent(agentId, by) {
@@ -4453,14 +4504,14 @@ async function openRangerDashboard() {
     notFoundTotal += nf;
     loginFailedTotal += lf;
     if (!res || res.error) {
-      perAgent.push({ name, error: String((res && res.error) || 'ไม่ตอบกลับ'), nf, lf });
+      perAgent.push({ name, agentId: a.agent_id, error: String((res && res.error) || 'ไม่ตอบกลับ'), nf, lf });
       return;
     }
     onlineCount++;
     grandTotal += res.total_files || 0;
     matchedTotal += res.matched_files || 0;
     perAgent.push({
-      name, total: res.total_files || 0, matched: res.matched_files || 0, exists: res.exists,
+      name, agentId: a.agent_id, total: res.total_files || 0, matched: res.matched_files || 0, exists: res.exists,
       nf: nf, lf: lf,
     });
     const combos = res.combos || {};
@@ -4512,7 +4563,7 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
     </div>`;
   }).join('') : '<div class="empty-state" style="grid-column:1/-1"><div class="icon">📭</div><h3>ไม่พบไฟล์ที่มีชื่อฮีโร่</h3></div>';
 
-  const agentRows = perAgent.map(p => {
+  const agentRows = perAgent.map((p, idx) => {
     let right;
     if (p.error) {
       right = '<span style="color:var(--danger)">' + escHtml(p.error) + '</span>';
@@ -4526,7 +4577,30 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
     // nf/lf ติดท้ายเสมอถ้ามี > 0 (ให้เห็นเครื่องที่มีไฟล์ค้าง)
     if (p.nf > 0) right += '<span style="color:var(--text-dim); margin:0 8px">·</span><span style="color:var(--warning)" title="not-found - คลิก Re-scan not-found บน toolbar">⚠️ nf ' + p.nf.toLocaleString() + '</span>';
     if (p.lf > 0) right += '<span style="color:var(--text-dim); margin:0 8px">·</span><span style="color:var(--danger)" title="login-failed - คลิก Re-scan login-failed บน toolbar">❌ lf ' + p.lf.toLocaleString() + '</span>';
-    return '<div class="agent-stat"><span>🖥️ ' + escHtml(p.name) + '</span><span>' + right + '</span></div>';
+    const canExport = !p.error && p.exists !== false && p.total > 0 && p.agentId;
+    const zipLabel = escHtml(_safeZipName(p.name) + '.zip');
+    const btns = canExport
+      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-left:10px">'
+        + '<button class="btn" id="rgPcBtn_' + idx + '" style="padding:4px 10px; font-size:12px" '
+        + 'onclick="rgExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', false)" '
+        + 'title="โหลดเฉพาะเครื่อง ' + escAttr(p.name) + ' เป็น ' + zipLabel + ' (ถ้าติ๊ก ย้ายออกมา จะลบต้นทางด้วย)">📦 โหลด</button>'
+        + '<button class="btn" id="rgPcMoveBtn_' + idx + '" style="padding:4px 10px; font-size:12px; border-color:var(--danger); color:var(--danger)" '
+        + 'onclick="rgExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', true)" '
+        + 'title="ย้ายไฟล์เฉพาะเครื่อง ' + escAttr(p.name) + ' ออกมาเป็น ' + zipLabel + ' (ลบต้นทางหลังโหลดสำเร็จ)">📤 ย้ายออก</button>'
+        + '</span>'
+      : '';
+    const prog = canExport
+      ? '<div id="rgPcProg_' + idx + '" style="display:none; width:100%">'
+        + '<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px">'
+        + '<span id="rgPcMsg_' + idx + '" style="color:var(--text-secondary)"></span>'
+        + '<span id="rgPcPct_' + idx + '" style="color:var(--accent); font-weight:700"></span>'
+        + '</div><div class="progress-bar"><div class="progress-fill" id="rgPcBar_' + idx + '" style="width:0%"></div></div></div>'
+      : '';
+    return '<div class="agent-stat" style="flex-direction:column; align-items:stretch; gap:8px">'
+      + '<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">'
+      + '<span>🖥️ ' + escHtml(p.name) + '</span>'
+      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + right + btns + '</span>'
+      + '</div>' + prog + '</div>';
   }).join('');
 
   content.innerHTML = `
@@ -4560,7 +4634,7 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
       </div>
       <div class="pick-head" style="margin-bottom:0">
         <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer">
-          <input type="checkbox" id="fdMove" style="width:auto">
+          <input type="checkbox" id="fdMove" ${_rgMoveChecked ? 'checked' : ''} onchange="_rgMoveChecked=this.checked; _syncMoveCheck(this.checked, ['rgPcMove'])" style="width:auto">
           <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
         </label>
         <button class="btn btn-primary" id="fdBtn" onclick="fdExport('rangerid')" ${grandTotal ? '' : 'disabled'}>
@@ -4577,7 +4651,13 @@ function renderRangerDash(comboTotals, grandTotal, matchedTotal, perAgent, total
       </div>
     </div>
 
-    <h3 style="margin:24px 0 12px; font-size:14px; color:var(--text-secondary)">รายเครื่อง — ${RANGER_CFG.label}</h3>
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin:24px 0 12px">
+      <h3 style="margin:0; font-size:14px; color:var(--text-secondary)">รายเครื่อง — ${RANGER_CFG.label} <span style="color:var(--text-dim); font-weight:400">(โหลดเฉพาะเครื่องจะได้ไฟล์ <code>ชื่อเครื่อง.zip</code>)</span></h3>
+      <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer">
+        <input type="checkbox" id="rgPcMove" ${_rgMoveChecked ? 'checked' : ''} onchange="_rgMoveChecked=this.checked; _syncMoveCheck(this.checked, ['fdMove'])" style="width:auto">
+        <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
+      </label>
+    </div>
     <div class="agent-stats">${agentRows}</div>
   `;
 }
@@ -5002,6 +5082,7 @@ function renderBackupDash(comboTotals, grandTotal, matchedTotal, perAgent, total
 let _rfScope = 'ALL';      // เครื่องที่เลือก
 let _rfGroup = 'ALL';      // ชุด (ชื่อโฟลเดอร์ย่อย) ที่เลือก
 let _rfCache = null;       // ผลรอบล่าสุด กดเปลี่ยนชุดแล้วไม่ต้องยิงถามใหม่
+let _rfMoveChecked = false;
 
 async function openRangerFindDashboard(useCache) {
   currentAgent = null;
@@ -5035,7 +5116,7 @@ async function openRangerFindDashboard(useCache) {
   agents.forEach((a, ai) => {
     const name = a.name || a.hostname || a.agent_id;
     const res = rfRes[ai];
-    if (!res || res.error) { perAgent.push({ name, error: String((res && res.error) || 'ไม่ตอบกลับ') }); return; }
+    if (!res || res.error) { perAgent.push({ name, agentId: a.agent_id, error: String((res && res.error) || 'ไม่ตอบกลับ') }); return; }
     onlineCount++;
     // นับเฉพาะไฟล์ที่อยู่ในโฟลเดอร์ย่อย — ไฟล์ที่วางไว้ชั้นนอกของ backup-id ไม่เอา (key '')
     const gt = res.group_totals || {};
@@ -5043,7 +5124,7 @@ async function openRangerFindDashboard(useCache) {
     const myGroups = {};
     for (const g in gt) if (g !== '') myGroups[g] = gt[g];
     perAgent.push({
-      name, total: res.total_files || 0, matched: res.matched_files || 0,
+      name, agentId: a.agent_id, total: res.total_files || 0, matched: res.matched_files || 0,
       exists: res.exists, groups: myGroups, legacy: !res.groups,
       byGroup: gc,          // เก็บ combo รายเครื่องไว้ ให้หน้ารายละเอียดแจกแจงได้ว่าเครื่องไหนมีเท่าไหร่
     });
@@ -5119,8 +5200,9 @@ function rfOpenDetail(kind, key, src) {
     }
   });
 
-  // แจกแจงรายเครื่อง
+  // แจกแจงรายเครื่อง (เก็บ agentId ไว้ด้วยสำหรับปุ่มโหลดเฉพาะเครื่อง)
   const byPc = {};
+  const byPcAgent = {};
   (c.perAgent || []).forEach(p => {
     const gm = p.byGroup || {};
     let n = 0;
@@ -5128,7 +5210,10 @@ function rfOpenDetail(kind, key, src) {
       if ((_detailSrc === 'ranger' && g === '') || (grp !== 'ALL' && g !== grp)) continue;
       for (const k in gm[g]) if (hit(k)) n += gm[g][k];
     }
-    if (n) byPc[p.name] = n;
+    if (n) {
+      byPc[p.name] = n;
+      if (p.agentId) byPcAgent[p.name] = p.agentId;
+    }
   });
 
   const rows = (obj, icon) => {
@@ -5138,6 +5223,19 @@ function rfOpenDetail(kind, key, src) {
       `<div class="agent-stat"><span>${icon} ${escHtml(k)}</span><span><b style="color:var(--accent)">${obj[k].toLocaleString()}</b> id</span></div>`
     ).join('') + '</div>';
   };
+
+  const pcKeys = Object.keys(byPc).sort((a, b) => byPc[b] - byPc[a] || a.localeCompare(b));
+  const pcRowsHtml = pcKeys.length ? ('<div class="agent-stats">' + pcKeys.map(k => {
+    const aid = byPcAgent[k];
+    const zipLabel = escHtml(_safeZipName(k) + '.zip');
+    const btns = (_detailSrc === 'ranger' && aid)
+      ? `<span style="display:inline-flex; align-items:center; gap:6px; margin-left:10px">`
+        + `<button class="btn" style="padding:3px 8px; font-size:11px" onclick="rfExport('${escAttr(kind)}', '${escAttr(key)}', '${escAttr(_detailSrc)}', false, '${escAttr(aid)}')" title="โหลดเฉพาะเครื่อง ${escAttr(k)} เป็น ${zipLabel} (อิงช่องติ๊กย้ายออกมา)">📦 โหลด</button>`
+        + `<button class="btn" style="padding:3px 8px; font-size:11px; border-color:var(--danger); color:var(--danger)" onclick="rfExport('${escAttr(kind)}', '${escAttr(key)}', '${escAttr(_detailSrc)}', true, '${escAttr(aid)}')" title="ย้ายไฟล์เฉพาะเครื่อง ${escAttr(k)} ออกมาเป็น ${zipLabel}">📤 ย้ายออก</button>`
+        + `</span>`
+      : '';
+    return `<div class="agent-stat"><span>🖥️ ${escHtml(k)}</span><span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end"><span><b style="color:var(--accent)">${byPc[k].toLocaleString()}</b> id</span>${btns}</span></div>`;
+  }).join('') + '</div>') : '<div style="color:var(--text-dim); font-size:13px">— ไม่มี —</div>';
 
   const parts = key.split('+').map(s => s.trim()).filter(Boolean);
   const scopeTxt = grp === 'ALL' ? ('ทุก' + S.unit) : (S.unit + ' ' + escHtml(grp));
@@ -5149,7 +5247,7 @@ function rfOpenDetail(kind, key, src) {
       <h2 style="margin:0; font-size:17px; word-break:break-word">${escHtml(key)}</h2>
     </div>
     <div style="color:var(--text-dim); font-size:12px; margin-bottom:14px">
-      ${isName ? 'ตัวละคร' : parts.length + ' ชื่อในโฟลเดอร์เดียว'} · นับจาก ${scopeTxt} · ${_rfScope === 'ALL' ? 'ทุกเครื่อง' : 'เฉพาะเครื่องที่เลือก'}
+      ${isName ? 'ตัวละคร' : parts.length + ' ชื่อในโฟลเดอร์เดียว'} · นับจาก ${scopeTxt} · ${S.scope() === 'ALL' ? 'ทุกเครื่อง' : 'เฉพาะเครื่องที่เลือก'}
     </div>
     <div class="stat-row" style="margin-bottom:16px">
       <div class="stat-tile"><div class="stat-label">id ทั้งหมด</div><div class="stat-val" style="color:var(--success)">${total.toLocaleString()}</div></div>
@@ -5159,18 +5257,21 @@ function rfOpenDetail(kind, key, src) {
     <h3 style="font-size:13px; color:var(--text-secondary); margin:0 0 8px">แยกตาม${S.unit}</h3>
     ${rows(bySet, '📁')}
     ${isName ? `<h3 style="font-size:13px; color:var(--text-secondary); margin:16px 0 8px">อยู่ในโฟลเดอร์ไหนบ้าง (${Object.keys(byCombo).length} แบบ)</h3>${rows(byCombo, '🧩')}` : ''}
-    <h3 style="font-size:13px; color:var(--text-secondary); margin:16px 0 8px">แยกตามเครื่อง</h3>
-    ${rows(byPc, '🖥️')}
+    <h3 style="font-size:13px; color:var(--text-secondary); margin:16px 0 8px">แยกตามเครื่อง${_detailSrc === 'ranger' ? ' <span style="color:var(--text-dim); font-weight:400">(โหลดเฉพาะเครื่องได้ไฟล์ ชื่อเครื่อง.zip)</span>' : ''}</h3>
+    ${pcRowsHtml}
 
     <h3 style="font-size:13px; color:var(--text-secondary); margin:18px 0 8px">โหลดไฟล์ออกมาเป็น .zip</h3>
     <div style="border:1px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--bg-card)">
       <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; margin-bottom:10px">
-        <input type="checkbox" id="rfExportMove" style="width:auto">
+        <input type="checkbox" id="rfExportMove" ${_rfMoveChecked && _detailSrc === 'ranger' ? 'checked' : ''} style="width:auto">
         <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
       </label>
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center">
         <button class="btn btn-primary" id="rfExportBtn"
                 onclick="rfExport('${escAttr(kind)}', '${escAttr(key)}', '${escAttr(_detailSrc)}')">📦 โหลด .zip (${total.toLocaleString()} id จาก ${Object.keys(byPc).length} เครื่อง)</button>
+        <button class="btn" id="rfExportMoveBtn" style="border-color:var(--danger); color:var(--danger)"
+                onclick="rfExport('${escAttr(kind)}', '${escAttr(key)}', '${escAttr(_detailSrc)}', true)"
+                title="zip แล้วลบต้นทางหลังส่งขึ้น server สำเร็จ (ถามยืนยันก่อน)">📤 ย้ายออกมา</button>
       </div>
       <div id="rfExportProg" style="display:none; margin-top:10px">
         <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px">
@@ -5188,38 +5289,82 @@ function rfOpenDetail(kind, key, src) {
   document.getElementById('rfDetailModal').classList.add('show');
 }
 
-// สั่ง export จากการ์ดตัวเดียว (ในหน้าต่างรายละเอียด)
-function rfExport(kind, key, src) {
-  const S = DETAIL_SRC[src || 'ranger'];
+// สั่ง export จากการ์ดตัวเดียว (ในหน้าต่างรายละเอียด) — รองรับโหลดเฉพาะเครื่อง (overrideAgentId)
+function rfExport(kind, key, src, forceMove, overrideAgentId) {
+  const realSrc = src || 'ranger';
+  const S = DETAIL_SRC[realSrc];
   const cfg = S.cfg();
-  const move = !!(document.getElementById('rfExportMove') || {}).checked;
+  const move = forceMove === true ? true : !!(document.getElementById('rfExportMove') || {}).checked;
+  const scope = overrideAgentId || S.scope();
+  const isSingleRanger = (realSrc === 'ranger' && scope && scope !== 'ALL');
+  const pcName = isSingleRanger ? _agentNameById(scope) : '';
+  const safePc = isSingleRanger ? _safeZipName(pcName) : '';
   return rfRunExport({
     // หน้า PES + Backup คัดเป็นรายไฟล์ (ชื่ออยู่ในชื่อไฟล์) ส่วน Line Ranger คัดเป็นโฟลเดอร์
-    mode: (src === 'pes' || src === 'backup') ? 'file' : kind,
+    mode: (realSrc === 'pes' || realSrc === 'backup') ? 'file' : kind,
     submode: (kind === 'name') ? 'name' : 'combo',
     key: key, move: move,
-    subpath: cfg.subpath, base: cfg.base, scope: S.scope(),
-    group: S.group(), label: (move ? 'move_' : '') + key,
-    fileName: (move ? 'move_' : '') + key.replace(/\+/g, '_') + '.zip',
-    confirmText: `⚠️ ย้ายไฟล์ของ "${key}" ออกจากทุกเครื่องที่เลือก ?`,
-    ui: { btn: 'rfExportBtn', prog: 'rfExportProg', msg: 'rfExportMsg', bar: 'rfExportBar', pct: 'rfExportPct' },
+    subpath: cfg.subpath, base: cfg.base, scope: scope,
+    group: S.group(),
+    label: isSingleRanger ? safePc : ((move ? 'move_' : '') + key),
+    fileName: isSingleRanger ? (safePc + '.zip') : ((move ? 'move_' : '') + key.replace(/\+/g, '_') + '.zip'),
+    confirmText: isSingleRanger
+      ? `⚠️ ย้ายไฟล์ของ "${key}" ออกจากเครื่อง ${pcName} ?`
+      : `⚠️ ย้ายไฟล์ของ "${key}" ออกจากทุกเครื่องที่เลือก ?`,
+    ui: { btn: forceMove === true ? 'rfExportMoveBtn' : 'rfExportBtn', prog: 'rfExportProg', msg: 'rfExportMsg', bar: 'rfExportBar', pct: 'rfExportPct' },
   });
 }
 
 // สั่ง export ทุกชุดที่ติ๊กไว้ + ตามตัวกรองชื่อที่ตั้งอยู่ (ปุ่มโหลดทั้งหมด)
-function rfExportAll() {
+function rfExportAll(forceMove) {
   const sets = [..._rfSets];
   if (!sets.length) { toast('ยังไม่ได้ติ๊กชุดที่จะโหลด', 'error'); return; }
-  const move = !!(document.getElementById('rfAllMove') || {}).checked;
+  const move = forceMove === true ? true : !!(document.getElementById('rfAllMove') || {}).checked;
   const names = [..._rfPick];
   const tag = names.length ? names.slice(0, 3).join('_') + (names.length > 3 ? '_etc' : '') : 'all';
+  const isSingle = (_rfScope && _rfScope !== 'ALL');
+  const pcName = isSingle ? _agentNameById(_rfScope) : '';
+  const safePc = isSingle ? _safeZipName(pcName) : '';
   return rfRunExport({
     mode: 'multi', key: '', groups: sets, names: names, match: _rfMode, move: move,
-    label: (move ? 'move_' : '') + tag,
-    fileName: (move ? 'move_' : '') + 'backup-id_' + tag + '.zip',
-    confirmText: `⚠️ ย้ายไฟล์จาก ${sets.length} ชุด ออกจากทุกเครื่องที่เลือก ?`,
-    ui: { btn: 'rfAllBtn', prog: 'rfAllProg', msg: 'rfAllMsg', bar: 'rfAllBar', pct: 'rfAllPct' },
+    label: isSingle ? safePc : ((move ? 'move_' : '') + tag),
+    fileName: isSingle ? (safePc + '.zip') : ((move ? 'move_' : '') + 'backup-id_' + tag + '.zip'),
+    confirmText: isSingle
+      ? `⚠️ ย้ายไฟล์จาก ${sets.length} ชุด${names.length ? ` (กรอง ${names.length} ตัว)` : ''} ออกจากเครื่อง ${pcName} ?`
+      : `⚠️ ย้ายไฟล์จาก ${sets.length} ชุด ออกจากทุกเครื่องที่เลือก ?`,
+    ui: { btn: forceMove === true ? 'rfAllMoveBtn' : 'rfAllBtn', prog: 'rfAllProg', msg: 'rfAllMsg', bar: 'rfAllBar', pct: 'rfAllPct' },
   });
+}
+
+// โหลด/ย้ายไฟล์เฉพาะเครื่องที่เลือกในหน้า Line Ranger-Find และตั้งชื่อ zip ตามชื่อเครื่อง
+async function rfExportAgent(agentId, agentName, idx, forceMove) {
+  const sets = [..._rfSets];
+  if (!sets.length) { toast('ยังไม่ได้ติ๊กชุดที่จะโหลด', 'error'); return; }
+  const move = forceMove === true
+    ? true
+    : !!((document.getElementById('rfPcMove') || document.getElementById('rfAllMove') || {}).checked);
+  const names = [..._rfPick];
+  const safePc = _safeZipName(agentName);
+  const b1 = document.getElementById('rfPcBtn_' + idx);
+  const b2 = document.getElementById('rfPcMoveBtn_' + idx);
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  try {
+    return await rfRunExport({
+      mode: 'multi', key: '', groups: sets, names: names, match: _rfMode, move: move,
+      scope: agentId,
+      label: safePc,
+      fileName: safePc + '.zip',
+      confirmText: `⚠️ ย้ายไฟล์จาก ${sets.length} ชุด${names.length ? ` (กรอง ${names.length} ตัว)` : ''} ออกจากเครื่อง ${agentName} ?`,
+      ui: {
+        btn: forceMove === true ? ('rfPcMoveBtn_' + idx) : ('rfPcBtn_' + idx),
+        prog: 'rfPcProg_' + idx, msg: 'rfPcMsg_' + idx, bar: 'rfPcBar_' + idx, pct: 'rfPcPct_' + idx,
+      },
+    });
+  } finally {
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
+  }
 }
 
 // ตัวรันจริง: ทุกเครื่อง zip โฟลเดอร์ที่ตรง → ส่งขึ้น server → รวมเป็นไฟล์เดียวแล้วโหลด
@@ -5666,20 +5811,45 @@ function renderRangerFind(data) {
     </div>` : '';
 
   const legacy = perAgent.some(p => p.legacy);
-  const agentRows = perAgent.map(p => {
+  const agentRows = perAgent.map((p, idx) => {
     let right;
+    const gs = Object.keys(p.groups || {});
     if (p.error) right = '<span style="color:var(--danger)">' + escHtml(p.error) + '</span>';
     else if (p.exists === false) right = '<span style="color:var(--warning)">ไม่พบโฟลเดอร์ ' + RANGER_CFG.label + '</span>';
     else {
-      const gs = Object.keys(p.groups || {});
       const detail = gs.length
-        ? gs.sort((a, b) => _numIn(a) - _numIn(b)).map(g => g + ' ' + p.groups[g]).join(' · ')
+        ? escHtml(gs.sort((a, b) => _numIn(a) - _numIn(b)).map(g => g + ' ' + p.groups[g]).join(' · '))
         : '<span style="color:var(--text-dim)">ไม่มีโฟลเดอร์ย่อย</span>';
       right = '<span title="ไฟล์ที่มีชื่อฮีโร่"><b style="color:var(--success)">' + p.matched.toLocaleString() + '</b> id</span>'
             + '<span style="color:var(--text-dim); margin:0 10px">·</span>'
-            + '<span style="color:var(--text-secondary)">🗂️ ' + escHtml(detail) + '</span>';
+            + '<span style="color:var(--text-secondary)">🗂️ ' + detail + '</span>';
     }
-    return '<div class="agent-stat"><span>🖥️ ' + escHtml(p.name) + '</span><span>' + right + '</span></div>';
+    const canExport = !p.error && p.exists !== false && p.agentId && (gs.length > 0 || p.matched > 0 || p.total > 0);
+    const zipLabel = escHtml(_safeZipName(p.name) + '.zip');
+    const btns = canExport
+      ? '<span style="display:inline-flex; align-items:center; gap:6px; margin-left:10px">'
+        + '<button class="btn" id="rfPcBtn_' + idx + '" style="padding:4px 10px; font-size:12px" '
+        + 'onclick="rfExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', false)" '
+        + (_rfSets.size ? '' : 'disabled ')
+        + 'title="โหลดเฉพาะเครื่อง ' + escAttr(p.name) + ' เป็น ' + zipLabel + ' (ถ้าติ๊ก ย้ายออกมา จะลบต้นทางด้วย)">📦 โหลด</button>'
+        + '<button class="btn" id="rfPcMoveBtn_' + idx + '" style="padding:4px 10px; font-size:12px; border-color:var(--danger); color:var(--danger)" '
+        + 'onclick="rfExportAgent(\'' + escAttr(p.agentId) + '\', \'' + escAttr(p.name) + '\', ' + idx + ', true)" '
+        + (_rfSets.size ? '' : 'disabled ')
+        + 'title="ย้ายไฟล์เฉพาะเครื่อง ' + escAttr(p.name) + ' ออกมาเป็น ' + zipLabel + ' (ลบต้นทางหลังโหลดสำเร็จ)">📤 ย้ายออก</button>'
+        + '</span>'
+      : '';
+    const prog = canExport
+      ? '<div id="rfPcProg_' + idx + '" style="display:none; width:100%">'
+        + '<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px">'
+        + '<span id="rfPcMsg_' + idx + '" style="color:var(--text-secondary)"></span>'
+        + '<span id="rfPcPct_' + idx + '" style="color:var(--accent); font-weight:700"></span>'
+        + '</div><div class="progress-bar"><div class="progress-fill" id="rfPcBar_' + idx + '" style="width:0%"></div></div></div>'
+      : '';
+    return '<div class="agent-stat" style="flex-direction:column; align-items:stretch; gap:8px">'
+      + '<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">'
+      + '<span>🖥️ ' + escHtml(p.name) + '</span>'
+      + '<span style="display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end">' + right + btns + '</span>'
+      + '</div>' + prog + '</div>';
   }).join('');
 
   content.innerHTML = `
@@ -5712,11 +5882,13 @@ function renderRangerFind(data) {
       </div>
       <div class="pick-head" style="margin-bottom:0">
         <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer">
-          <input type="checkbox" id="rfAllMove" style="width:auto">
+          <input type="checkbox" id="rfAllMove" ${_rfMoveChecked ? 'checked' : ''} onchange="_rfMoveChecked=this.checked; _syncMoveCheck(this.checked, ['rfPcMove'])" style="width:auto">
           <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
         </label>
         <button class="btn btn-primary" id="rfAllBtn" onclick="rfExportAll()" ${_rfSets.size ? '' : 'disabled'}>
           📦 โหลดทั้งหมด (${[..._rfSets].reduce((s, g) => s + (groupFiles[g] || 0), 0).toLocaleString()} ไฟล์)</button>
+        <button class="btn" id="rfAllMoveBtn" style="border-color:var(--danger); color:var(--danger)" onclick="rfExportAll(true)" ${_rfSets.size ? '' : 'disabled'}
+          title="zip ทั้งหมดแล้วลบต้นทางทุกเครื่องที่เลือกหลังส่งขึ้น server สำเร็จ (ถามยืนยันก่อน)">📤 ย้ายออกมาทั้งหมด</button>
       </div>
       <div id="rfAllProg" style="display:none; margin-top:10px">
         <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px">
@@ -5739,7 +5911,13 @@ function renderRangerFind(data) {
     ${comboPager}
     <div class="hero-grid big">${comboCards}</div>
     ${combos.length > RF_PER_PAGE ? comboPager : ''}
-    <h3 style="margin:24px 0 12px; font-size:14px; color:var(--text-secondary)">รายเครื่อง — จำนวนไฟล์แต่ละชุด</h3>
+    <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin:24px 0 12px">
+      <h3 style="margin:0; font-size:14px; color:var(--text-secondary)">รายเครื่อง — จำนวนไฟล์แต่ละชุด <span style="color:var(--text-dim); font-weight:400">(โหลดเฉพาะเครื่องจะได้ไฟล์ <code>ชื่อเครื่อง.zip</code>)</span></h3>
+      <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer">
+        <input type="checkbox" id="rfPcMove" ${_rfMoveChecked ? 'checked' : ''} onchange="_rfMoveChecked=this.checked; _syncMoveCheck(this.checked, ['rfAllMove'])" style="width:auto">
+        <span>ติ๊ก = <b style="color:var(--danger)">ย้ายออกมา</b> (ลบต้นทางหลังโหลดสำเร็จ) · ไม่ติ๊ก = <b style="color:var(--success)">คัดลอก</b></span>
+      </label>
+    </div>
     <div class="agent-stats">${agentRows}</div>
   `;
 
