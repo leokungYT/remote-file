@@ -31,3 +31,6 @@ warp-allow-tailscale.log
 wg_keys/
 wg_assign.json
 wg_held.json
+
+# Proxy split files per machine (private) - never commit
+proxy_split/

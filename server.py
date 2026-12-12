@@ -515,6 +515,269 @@ def handle_request_wg(data):
         _emit_sent(None, data, "offline")
 
 
+# ═══════════════════════════════════════════════════════════
+#  Proxy Split (LGR\main\proxy.txt) — แยกไฟล์ตามเครื่อง ห้ามซ้ำกัน
+#  proxy_split/ : วางไฟล์ pc_01.txt, pc_02.txt ... ไว้บน server
+#  ตอนส่งจะแปลงชื่อเป็น proxy.txt แล้ววางลงใน LGR\main\proxy.txt ของแต่ละเครื่อง
+# ═══════════════════════════════════════════════════════════
+PROXY_SPLIT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxy_split")
+_proxy_lock = threading.Lock()
+
+
+def _proxy_natural_key(name):
+    s = str(name or "").lower()
+    nm = re.search(r"n0*(\d+)", s)
+    if nm:
+        return (1, int(nm.group(1)), s)
+    m = re.search(r"(\d+)", s)
+    return (0, int(m.group(1)) if m else 10**9, s)
+
+
+def _proxy_machine_key(name):
+    s = os.path.splitext(str(name or "").strip().lower())[0]
+    if not s:
+        return None
+    nm = re.search(r"n0*(\d+)", s)
+    if nm:
+        return (1, int(nm.group(1)))
+    m = re.search(r"(\d+)", s)
+    if m:
+        return (0, int(m.group(1)))
+    return None
+
+
+def _proxy_scan_dir():
+    os.makedirs(PROXY_SPLIT_DIR, exist_ok=True)
+    names = sorted(
+        (f for f in os.listdir(PROXY_SPLIT_DIR) if f.lower().endswith(".txt") and os.path.isfile(os.path.join(PROXY_SPLIT_DIR, f))),
+        key=_proxy_natural_key,
+    )
+    seen = set()
+    files_info = []
+    total_lines = 0
+    dup_across = 0
+    for f in names:
+        p = os.path.join(PROXY_SPLIT_DIR, f)
+        try:
+            with open(p, "r", encoding="utf-8-sig", errors="replace") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+            size = os.path.getsize(p)
+        except Exception:
+            lines, size = [], 0
+        dup_in_file = 0
+        for ln in lines:
+            if ln in seen:
+                dup_in_file += 1
+            else:
+                seen.add(ln)
+        total_lines += len(lines)
+        dup_across += dup_in_file
+        files_info.append({
+            "name": f,
+            "lines": len(lines),
+            "size": size,
+            "dup_lines": dup_in_file,
+        })
+    return {
+        "dir": PROXY_SPLIT_DIR,
+        "files": files_info,
+        "total_files": len(files_info),
+        "total_lines": total_lines,
+        "dup_across_files": dup_across,
+    }
+
+
+@socketio.on("proxy_info")
+def handle_proxy_info(data=None):
+    with _proxy_lock:
+        emit("proxy_info_result", _proxy_scan_dir())
+
+
+@socketio.on("proxy_clear_split")
+def handle_proxy_clear_split(data=None):
+    with _proxy_lock:
+        os.makedirs(PROXY_SPLIT_DIR, exist_ok=True)
+        for f in os.listdir(PROXY_SPLIT_DIR):
+            if f.lower().endswith(".txt"):
+                try:
+                    os.remove(os.path.join(PROXY_SPLIT_DIR, f))
+                except OSError:
+                    pass
+        emit("proxy_info_result", _proxy_scan_dir())
+
+
+@socketio.on("proxy_dedupe_split")
+def handle_proxy_dedupe_split(data=None):
+    """ลบบรรทัด proxy ที่ซ้ำกันทั้งในไฟล์เดียวกันและข้ามไฟล์ โดยเก็บตัวแรกไว้ตามลำดับไฟล์"""
+    with _proxy_lock:
+        os.makedirs(PROXY_SPLIT_DIR, exist_ok=True)
+        names = sorted(
+            (f for f in os.listdir(PROXY_SPLIT_DIR) if f.lower().endswith(".txt") and os.path.isfile(os.path.join(PROXY_SPLIT_DIR, f))),
+            key=_proxy_natural_key,
+        )
+        seen = set()
+        for f in names:
+            p = os.path.join(PROXY_SPLIT_DIR, f)
+            try:
+                with open(p, "r", encoding="utf-8-sig", errors="replace") as fh:
+                    lines = [ln.strip() for ln in fh if ln.strip()]
+                unique = []
+                for ln in lines:
+                    if ln not in seen:
+                        seen.add(ln)
+                        unique.append(ln)
+                with open(p, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("\n".join(unique) + ("\n" if unique else ""))
+            except Exception:
+                pass
+        emit("proxy_info_result", _proxy_scan_dir())
+
+
+@socketio.on("proxy_upload_split")
+def handle_proxy_upload_split(data):
+    """รับไฟล์เข้า proxy_split/ (หลายไฟล์ .txt / .zip หรือไฟล์เดียวแล้วแบ่งอัตโนมัติไม่ซ้ำ)"""
+    import zipfile
+    import io
+    data = data or {}
+    mode = data.get("mode", "files")
+    replace = bool(data.get("replace", False))
+    with _proxy_lock:
+        os.makedirs(PROXY_SPLIT_DIR, exist_ok=True)
+        if replace or mode == "split_single":
+            for f in os.listdir(PROXY_SPLIT_DIR):
+                if f.lower().endswith(".txt"):
+                    try:
+                        os.remove(os.path.join(PROXY_SPLIT_DIR, f))
+                    except OSError:
+                        pass
+        if mode == "split_single":
+            raw = base64.b64decode(data.get("content_b64") or "")
+            text = raw.decode("utf-8-sig", errors="replace")
+            seen = set()
+            unique = []
+            for ln in text.splitlines():
+                s = ln.strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    unique.append(s)
+            count = max(1, min(2000, int(data.get("count") or 25)))
+            prefix = re.sub(r"[^a-zA-Z0-9_-]", "", str(data.get("prefix") or "pc_")) or "pc_"
+            pad = max(2, len(str(count)))
+            base_q, rem = divmod(len(unique), count)
+            idx = 0
+            for i in range(1, count + 1):
+                take = base_q + (1 if i <= rem else 0)
+                chunk = unique[idx:idx + take]
+                idx += take
+                if not chunk:
+                    continue
+                fname = f"{prefix}{i:0{pad}d}.txt"
+                with open(os.path.join(PROXY_SPLIT_DIR, fname), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("\n".join(chunk) + "\n")
+        else:
+            for item in (data.get("files") or []):
+                fname = os.path.basename(str(item.get("name") or "").replace("\\", "/"))
+                raw = base64.b64decode(item.get("content_b64") or "")
+                if fname.lower().endswith(".zip"):
+                    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                        for zn in zf.namelist():
+                            bn = os.path.basename(zn.replace("\\", "/"))
+                            if bn and bn.lower().endswith(".txt") and not zn.endswith("/"):
+                                with open(os.path.join(PROXY_SPLIT_DIR, bn), "wb") as fh:
+                                    fh.write(zf.read(zn))
+                elif fname.lower().endswith(".txt"):
+                    with open(os.path.join(PROXY_SPLIT_DIR, fname), "wb") as fh:
+                        fh.write(raw)
+        emit("proxy_info_result", _proxy_scan_dir())
+
+
+@socketio.on("proxy_prepare_push")
+def handle_proxy_prepare_push(data):
+    """จับคู่ไฟล์ใน proxy_split/ กับเครื่องที่เลือก (1 ไฟล์ต่อ 1 เครื่อง ห้ามซ้ำกัน) แล้วส่งเนื้อหาเป็น base64"""
+    data = data or {}
+    agents = data.get("agents") or []
+    match_mode = data.get("match_mode") or "name_then_seq"
+    with _proxy_lock:
+        os.makedirs(PROXY_SPLIT_DIR, exist_ok=True)
+        all_files = sorted(
+            (f for f in os.listdir(PROXY_SPLIT_DIR) if f.lower().endswith(".txt") and os.path.isfile(os.path.join(PROXY_SPLIT_DIR, f))),
+            key=_proxy_natural_key,
+        )
+        used = set()
+        assigned_map = {}
+
+        # รอบที่ 1: จับคู่ตามชื่อเครื่อง (pc_01 <-> pc_01.txt หรือ pc_1 <-> pc_01.txt)
+        if match_mode != "seq_only":
+            stem_map = {os.path.splitext(f)[0].lower(): f for f in all_files}
+            key_map = {}
+            for f in all_files:
+                k = _proxy_machine_key(f)
+                if k is not None and k not in key_map:
+                    key_map[k] = f
+            for a in agents:
+                aid = a.get("agent_id")
+                nm = str(a.get("name") or a.get("hostname") or aid or "").strip().lower()
+                picked = None
+                if nm in stem_map and stem_map[nm] not in used:
+                    picked = stem_map[nm]
+                else:
+                    ak = _proxy_machine_key(nm)
+                    if ak is not None and ak in key_map and key_map[ak] not in used:
+                        picked = key_map[ak]
+                if picked:
+                    used.add(picked)
+                    assigned_map[aid] = picked
+
+        # รอบที่ 2: เครื่องที่ยังไม่จับคู่ หยิบไฟล์ที่เหลือเรียงตามลำดับ (ไม่ซ้ำเด็ดขาด)
+        if match_mode in ("name_then_seq", "seq_only"):
+            rem_files = [f for f in all_files if f not in used]
+            rem_idx = 0
+            for a in agents:
+                aid = a.get("agent_id")
+                if aid in assigned_map:
+                    continue
+                if rem_idx < len(rem_files):
+                    picked = rem_files[rem_idx]
+                    rem_idx += 1
+                    used.add(picked)
+                    assigned_map[aid] = picked
+
+        plan = {}
+        assigned_cnt = 0
+        skipped_cnt = 0
+        for a in agents:
+            aid = a.get("agent_id")
+            src = assigned_map.get(aid)
+            if not src:
+                plan[aid] = None
+                skipped_cnt += 1
+                continue
+            p = os.path.join(PROXY_SPLIT_DIR, src)
+            try:
+                with open(p, "rb") as fh:
+                    raw = fh.read()
+                lines = len([ln for ln in raw.decode("utf-8-sig", errors="replace").splitlines() if ln.strip()])
+                plan[aid] = {
+                    "source_file": src,
+                    "lines": lines,
+                    "size": len(raw),
+                    "b64": base64.b64encode(raw).decode("ascii"),
+                }
+                assigned_cnt += 1
+            except Exception as e:
+                plan[aid] = {"error": str(e), "source_file": src}
+                skipped_cnt += 1
+
+        emit("proxy_push_plan", {
+            "plan": plan,
+            "stats": {
+                "assigned": assigned_cnt,
+                "skipped": skipped_cnt,
+                "total_files": len(all_files),
+            },
+        })
+
+
 @socketio.on("request_count_heroes")
 def handle_count_heroes(data):
     """ขอให้เครื่องลูกนับไฟล์ตามชื่อฮีโร่ในโฟลเดอร์ found-hero"""
@@ -2625,6 +2888,7 @@ WEB_UI_HTML = r"""
     <button class="btn" onclick="openBroadcastBottiket()">🎫 ส่งเข้า bot-tiket (ทุกเครื่อง)</button>
     <button class="btn" onclick="openMumuDashboard()">🎮 MuMu</button>
     <button class="btn" onclick="openWgDashboard()" title="VPN แยกจอ (WireGuard) ของบอท LGR - ลบ/สร้างไฟล์ใหม่แล้วส่งให้แต่ละเครื่อง">🔐 VPN</button>
+    <button class="btn" onclick="openProxyDashboard()" title="แจกจ่าย proxy.txt ลง LGR\main ของแต่ละเครื่องจาก proxy_split (แปลงเป็น proxy.txt อัตโนมัติ ห้ามซ้ำกัน)">🌐 Proxy (LGR)</button>
     <button class="btn" onclick="quickArrangeAll()" title="เรียงหน้าต่าง MuMu ทุกเครื่อง — ค่าเริ่มต้นใช้ปุ่ม Arrange ของ MuMu เอง (เปลี่ยนเป็นตารางเองได้ในหน้า MuMu)">🔲 เรียงจอ</button>
     <button class="btn" onclick="quickMinimizeAll()" title="ย่อทุกหน้าต่างลง taskbar ทุกเครื่อง + ปิดหน้าต่าง Cloudflare WARP ลง tray (ไม่ตัด VPN)">🗕 พับทุกแอป</button>
     <button class="btn" onclick="openMumuCloneDashboard()">🧬 Clone MuMu</button>
@@ -6136,6 +6400,266 @@ async function wgRun(sub) {
     }
   }
   toast('VPN: ทำครบ ' + picked.length + ' เครื่อง', 'success');
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PROXY SPLIT (LGR\main\proxy.txt) — แจกจ่ายแยกเครื่อง ห้ามซ้ำกัน
+// ═══════════════════════════════════════════════════════════
+function openProxyDashboard() {
+  currentAgent = null;
+  document.querySelectorAll('.agent-card').forEach(c => c.classList.remove('active'));
+  const content = document.getElementById('contentArea');
+  const agents = sortAgents(agentsData || []);
+  window._pxAgents = agents;
+  const rows = agents.map((a, i) => `<div class="wg-card on" id="px_c_${i}"
+       onmousedown="pxDown(event, ${i})" onmouseenter="pxEnter(${i})"
+       title="กดที่การ์ดเพื่อติ๊ก · ลากข้ามการ์ดเพื่อติ๊กรวด · Shift+กด = เลือกเป็นช่วง">
+      <div class="wg-top">
+        <input type="checkbox" class="px-chk" data-i="${i}" checked tabindex="-1">
+        <span class="wg-nm" title="${escAttr(a.name || a.hostname || a.agent_id)}">🖥️ ${escHtml(a.name || a.hostname || a.agent_id)}</span>
+        <span class="wg-no" id="px_m_${i}">-</span>
+      </div>
+      <div class="wg-st" id="px_st_${i}">รอส่งไฟล์ proxy.txt → LGR\\main\\proxy.txt</div>
+    </div>`).join('');
+
+  content.innerHTML = `
+    <div class="pick-panel" style="margin-bottom:14px">
+      <div class="pick-head"><span class="pick-title">🌐 Proxy Split → <code>LGR\\main\\proxy.txt</code> (แยกเครื่อง ห้ามซ้ำกัน)</span></div>
+      <div id="pxInfo" style="font-size:12px; margin-bottom:10px; color:var(--text-dim)">กำลังโหลดข้อมูล proxy_split บน server...</div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px">
+        <div class="upload-zone" id="pxZone" onclick="document.getElementById('pxFile').click()" style="flex:1; min-width:260px; padding:14px 16px; margin:0">
+          <div style="font-size:13px; font-weight:600">📥 ลากไฟล์ <code>pc_01.txt .. pc_25.txt</code> หรือ <code>.zip</code> มาวางที่นี่ (หรือคลิกเลือก)</div>
+          <small style="color:var(--text-dim)">อัปโหลดเข้า <code>proxy_split</code> บน server แล้วแปลงเป็น <code>proxy.txt</code> ลงใน <code>LGR\\main\\proxy.txt</code> ของแต่ละเครื่องอัตโนมัติ</small>
+        </div>
+        <input type="file" id="pxFile" style="display:none" multiple accept=".txt,.zip">
+        <div style="display:flex; flex-direction:column; gap:6px; font-size:12px">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input type="checkbox" id="pxAutoPush" checked> ⚡ อัปโหลดเข้า server แล้วส่งลงเครื่องทันที
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
+            <input type="checkbox" id="pxReplace" checked> ♻️ ล้างไฟล์เก่าใน proxy_split ก่อนอัปโหลด
+          </label>
+          <button class="btn" onclick="document.getElementById('pxSingleFile').click()" title="เลือก proxy.txt ไฟล์ใหญ่ไฟล์เดียว แล้วแบ่งให้แต่ละเครื่องอัตโนมัติ (ตัดซ้ำให้ด้วย)">✂️ แบ่งจาก proxy.txt ไฟล์เดียว (จำนวนเครื่อง: <span id="pxSplitNLabel">${Math.max(25, agents.length || 25)}</span>)</button>
+          <input type="file" id="pxSingleFile" style="display:none" accept=".txt">
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:13px">
+        <select class="btn project-select" id="pxMatchMode" title="วิธีจับคู่ไฟล์กับเครื่อง">
+          <option value="name_then_seq">🎯 จับคู่ตามชื่อเครื่อง (pc_01 ↔ pc_01.txt) + ที่เหลือเรียงลำดับ</option>
+          <option value="name_only">🎯 เฉพาะชื่อเครื่องตรงกันเท่านั้น</option>
+          <option value="seq_only">🔢 เรียงตามลำดับเครื่อง ↔ ไฟล์</option>
+        </select>
+        <label style="display:flex; align-items:center; gap:4px; font-size:12px" title="จำนวนไฟล์เมื่อใช้ปุ่มแบ่งจาก proxy.txt ไฟล์เดียว">
+          แบ่งเป็น <input type="number" id="pxSplitCount" min="1" max="500" value="${Math.max(25, agents.length || 25)}" style="width:60px; padding:4px 6px" oninput="const l=document.getElementById('pxSplitNLabel'); if(l) l.textContent=this.value;"> ไฟล์
+        </label>
+        <button class="btn" onclick="pxTick(true)">☑️ ติ๊กทั้งหมด</button>
+        <button class="btn" onclick="pxTick(false)">⬜ ไม่ติ๊ก</button>
+        <button class="btn" onclick="pxDedupe()" title="ลบ proxy ที่ซ้ำกันข้ามไฟล์ใน proxy_split">🧹 ลบซ้ำข้ามไฟล์</button>
+        <button class="btn btn-danger" onclick="pxClearSplit()" title="ลบไฟล์ทั้งหมดใน proxy_split บน server">🗑️ ล้าง proxy_split</button>
+        <button class="btn btn-primary" onclick="pxPush()">🚀 ส่ง proxy.txt ลง LGR\\main (ที่ติ๊ก)</button>
+      </div>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:10px; margin:0 2px 8px">
+      <h3 style="flex:1; font-size:13px; color:var(--text-secondary); margin:0">
+        เครื่องทั้งหมด ${agents.length} เครื่อง <span style="color:var(--text-dim); font-weight:400">— กดที่การ์ดเพื่อติ๊ก · ลากข้ามการ์ดเพื่อติ๊กรวด · Shift+กด = เลือกเป็นช่วง</span></h3>
+      <input type="text" class="dash-search" placeholder="🔍 ค้นหาเครื่อง..." oninput="pxFilter(this.value)">
+    </div>
+    ${agents.length ? `<div class="wg-grid">${rows}</div>` : '<div class="empty-state"><div class="icon">🖥️</div><h3>ยังไม่มีเครื่องลูกออนไลน์</h3><p>คุณยังสามารถอัปโหลดไฟล์เก็บไว้ใน <code>proxy_split</code> บน server รอไว้ก่อนได้</p></div>'}
+    <div id="pxNoResult" style="display:none; text-align:center; padding:30px; color:var(--text-dim)">🔍 ไม่พบเครื่อง</div>`;
+
+  const zone = document.getElementById('pxZone');
+  const inp = document.getElementById('pxFile');
+  inp.addEventListener('change', (e) => { pxUploadFiles(e.target.files); inp.value = ''; });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragover'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+  zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('dragover'); pxUploadFiles(e.dataTransfer.files); });
+  const singleInp = document.getElementById('pxSingleFile');
+  singleInp.addEventListener('change', (e) => { pxUploadSingleSplit(e.target.files[0]); singleInp.value = ''; });
+
+  pxRefreshInfo();
+}
+
+function pxRenderInfo(r) {
+  const el = document.getElementById('pxInfo');
+  if (!el) return;
+  window._pxServerFiles = r.files || [];
+  const dupWarn = r.dup_across_files > 0
+    ? ` · <span style="color:var(--danger)">⚠️ พบ proxy ซ้ำข้ามไฟล์ ${r.dup_across_files} บรรทัด (กด "🧹 ลบซ้ำข้ามไฟล์" ได้)</span>`
+    : (r.total_files > 0 ? ` · <span style="color:var(--success)">✅ ไม่มี proxy ซ้ำข้ามไฟล์</span>` : '');
+  const preview = (r.files || []).slice(0, 8).map(f => `${escHtml(f.name)} (${f.lines})`).join(', ')
+    + ((r.files || []).length > 8 ? ` ... (+${r.files.length - 8} ไฟล์)` : '');
+  el.innerHTML = `โฟลเดอร์บน server: <code>${escHtml(r.dir || '')}</code> · มีไฟล์ <b>${r.total_files || 0}</b> ไฟล์ · รวม <b>${r.total_lines || 0}</b> บรรทัด${dupWarn}`
+    + (preview ? `<div style="margin-top:4px; color:var(--text-secondary)">ไฟล์: ${preview}</div>` : '');
+}
+
+function pxRefreshInfo() {
+  return new Promise((resolve) => {
+    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_info');
+  });
+}
+
+async function pxUploadFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const payloadFiles = [];
+  for (const f of files) {
+    const b64 = await readAsBase64(f);
+    payloadFiles.push({ name: f.name, content_b64: b64 });
+  }
+  const replace = !!(document.getElementById('pxReplace') || {}).checked;
+  const autoPush = !!(document.getElementById('pxAutoPush') || {}).checked;
+  await new Promise((resolve) => {
+    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_upload_split', { mode: 'files', files: payloadFiles, replace });
+  });
+  toast(`อัปโหลดเข้า proxy_split แล้ว ${payloadFiles.length} ไฟล์`, 'success');
+  if (autoPush && (window._pxAgents || []).length) {
+    await pxPush();
+  }
+}
+
+async function pxUploadSingleSplit(file) {
+  if (!file) return;
+  const b64 = await readAsBase64(file);
+  const count = parseInt((document.getElementById('pxSplitCount') || {}).value || '25', 10) || 25;
+  const autoPush = !!(document.getElementById('pxAutoPush') || {}).checked;
+  await new Promise((resolve) => {
+    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_upload_split', { mode: 'split_single', content_b64: b64, count, prefix: 'pc_' });
+  });
+  toast(`แบ่งไฟล์ ${file.name} เป็น ${count} เครื่อง (ตัดซ้ำแล้ว)`, 'success');
+  if (autoPush && (window._pxAgents || []).length) {
+    await pxPush();
+  }
+}
+
+async function pxDedupe() {
+  await new Promise((resolve) => {
+    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_dedupe_split');
+  });
+  toast('ลบ proxy ซ้ำข้ามไฟล์เรียบร้อยแล้ว', 'success');
+}
+
+async function pxClearSplit() {
+  if (!confirm('ลบไฟล์ .txt ทั้งหมดใน proxy_split บน server?')) return;
+  await new Promise((resolve) => {
+    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_clear_split');
+  });
+  toast('ล้าง proxy_split แล้ว', 'success');
+}
+
+function pxSyncCard(i) {
+  const chk = document.querySelector('.px-chk[data-i="' + i + '"]');
+  const card = document.getElementById('px_c_' + i);
+  if (!chk || !card) return;
+  card.classList.toggle('off', !chk.checked);
+  card.classList.toggle('on', chk.checked);
+}
+function pxTick(on) {
+  document.querySelectorAll('.px-chk').forEach(c => { c.checked = on; pxSyncCard(c.dataset.i); });
+}
+let _pxDrag = false, _pxPaint = null, _pxLast = null;
+function pxSet(i, on) {
+  const chk = document.querySelector('.px-chk[data-i="' + i + '"]');
+  if (!chk || chk.checked === on) return;
+  chk.checked = on;
+  pxSyncCard(i);
+}
+function pxDown(ev, i) {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  const chk = document.querySelector('.px-chk[data-i="' + i + '"]');
+  if (!chk) return;
+  if (ev.shiftKey && _pxLast !== null) {
+    const on = !chk.checked;
+    const [a, b] = _pxLast < i ? [_pxLast, i] : [i, _pxLast];
+    for (let k = a; k <= b; k++) pxSet(k, on);
+    _pxPaint = on;
+  } else {
+    _pxPaint = !chk.checked;
+    pxSet(i, _pxPaint);
+  }
+  _pxLast = i;
+  _pxDrag = true;
+}
+function pxEnter(i) {
+  if (_pxDrag && _pxPaint !== null) pxSet(i, _pxPaint);
+}
+document.addEventListener('mouseup', () => { _pxDrag = false; });
+
+function pxFilter(q) {
+  q = (q || '').trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('.wg-card').forEach(card => {
+    if (!String(card.id || '').startsWith('px_c_')) return;
+    const nm = (card.querySelector('.wg-nm') || {}).textContent || '';
+    const hit = !q || nm.toLowerCase().includes(q);
+    card.style.display = hit ? '' : 'none';
+    if (hit) shown++;
+  });
+  const nr = document.getElementById('pxNoResult');
+  if (nr) nr.style.display = shown === 0 ? '' : 'none';
+}
+
+async function pxPush() {
+  const agents = window._pxAgents || [];
+  const pickedIdx = [...document.querySelectorAll('.px-chk')].filter(c => c.checked).map(c => +c.dataset.i);
+  if (!pickedIdx.length) { toast('ยังไม่ได้ติ๊กเครื่อง', 'error'); return; }
+  const pickedAgents = pickedIdx.map(i => agents[i]).filter(Boolean);
+  const matchMode = (document.getElementById('pxMatchMode') || {}).value || 'name_then_seq';
+
+  const res = await new Promise((resolve) => {
+    socket.once('proxy_push_plan', resolve);
+    socket.emit('proxy_prepare_push', {
+      agents: pickedAgents.map(a => ({ agent_id: a.agent_id, name: a.name, hostname: a.hostname })),
+      match_mode: matchMode,
+    });
+  });
+
+  const plan = (res && res.plan) || {};
+  const stats = (res && res.stats) || {};
+  if (!stats.total_files) {
+    toast('ยังไม่มีไฟล์ใน proxy_split บน server', 'error');
+    return;
+  }
+
+  let okCount = 0, errCount = 0, skipCount = 0;
+  await pMap(pickedIdx, async (i) => {
+    const a = agents[i];
+    const item = plan[a.agent_id];
+    const badge = document.getElementById('px_m_' + i);
+    const cell = document.getElementById('px_st_' + i);
+    if (!item) {
+      skipCount++;
+      if (badge) badge.textContent = 'ข้าม';
+      if (cell) cell.innerHTML = '<span style="color:var(--warning)">⚠️ ไม่มีไฟล์เหลือ (ไม่ส่งซ้ำ)</span>';
+      return;
+    }
+    if (item.error) {
+      errCount++;
+      if (cell) cell.innerHTML = `<span style="color:var(--danger)">❌ ${escHtml(item.error)}</span>`;
+      return;
+    }
+    if (badge) badge.textContent = item.source_file;
+    if (cell) cell.innerHTML = `⏳ กำลังส่ง <b>${escHtml(item.source_file)}</b> → <code>LGR\\main\\proxy.txt</code> (${item.lines} บรรทัด)...`;
+    try {
+      await uploadToInput(a.agent_id, 'proxy.txt', item.size, item.b64, 'main', '.', (pct) => {
+        if (cell) cell.innerHTML = `⏳ กำลังส่ง <b>${escHtml(item.source_file)}</b> → <code>proxy.txt</code> (${Math.round(pct)}%)`;
+      });
+      okCount++;
+      if (cell) cell.innerHTML = `<span style="color:var(--success)">✅ ส่งแล้ว: ${escHtml(item.source_file)} → <b>LGR\\main\\proxy.txt</b> (${item.lines} บรรทัด)</span>`;
+    } catch (e) {
+      errCount++;
+      if (cell) cell.innerHTML = `<span style="color:var(--danger)">❌ ${escHtml(e.message || String(e))}</span>`;
+    }
+  });
+  toast(`ส่ง proxy.txt เสร็จ: สำเร็จ ${okCount}, ข้าม ${skipCount}, ผิดพลาด ${errCount}`, errCount ? 'error' : 'success');
 }
 
 // ═══════════════════════════════════════════════════════════
