@@ -660,20 +660,29 @@ def handle_proxy_upload_split(data):
                 if s and s not in seen:
                     seen.add(s)
                     unique.append(s)
-            count = max(1, min(2000, int(data.get("count") or 25)))
+            per_machine = int(data.get("per_machine") or 0)
             prefix = re.sub(r"[^a-zA-Z0-9_-]", "", str(data.get("prefix") or "pc_")) or "pc_"
-            pad = max(2, len(str(count)))
-            base_q, rem = divmod(len(unique), count)
-            idx = 0
-            for i in range(1, count + 1):
-                take = base_q + (1 if i <= rem else 0)
-                chunk = unique[idx:idx + take]
-                idx += take
-                if not chunk:
-                    continue
-                fname = f"{prefix}{i:0{pad}d}.txt"
-                with open(os.path.join(PROXY_SPLIT_DIR, fname), "w", encoding="utf-8", newline="\n") as fh:
-                    fh.write("\n".join(chunk) + "\n")
+            if per_machine > 0:
+                chunks = [unique[i:i + per_machine] for i in range(0, len(unique), per_machine)]
+                pad = max(2, len(str(len(chunks))))
+                for idx_c, chunk in enumerate(chunks, 1):
+                    fname = f"{prefix}{idx_c:0{pad}d}.txt"
+                    with open(os.path.join(PROXY_SPLIT_DIR, fname), "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write("\n".join(chunk) + "\n")
+            else:
+                count = max(1, min(2000, int(data.get("count") or 25)))
+                pad = max(2, len(str(count)))
+                base_q, rem = divmod(len(unique), count)
+                idx = 0
+                for i in range(1, count + 1):
+                    take = base_q + (1 if i <= rem else 0)
+                    chunk = unique[idx:idx + take]
+                    idx += take
+                    if not chunk:
+                        continue
+                    fname = f"{prefix}{i:0{pad}d}.txt"
+                    with open(os.path.join(PROXY_SPLIT_DIR, fname), "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write("\n".join(chunk) + "\n")
         else:
             for item in (data.get("files") or []):
                 fname = os.path.basename(str(item.get("name") or "").replace("\\", "/"))
@@ -706,41 +715,46 @@ def handle_proxy_prepare_push(data):
         used = set()
         assigned_map = {}
 
-        # รอบที่ 1: จับคู่ตามชื่อเครื่อง (pc_01 <-> pc_01.txt หรือ pc_1 <-> pc_01.txt)
-        if match_mode != "seq_only":
-            stem_map = {os.path.splitext(f)[0].lower(): f for f in all_files}
-            key_map = {}
-            for f in all_files:
-                k = _proxy_machine_key(f)
-                if k is not None and k not in key_map:
-                    key_map[k] = f
-            for a in agents:
-                aid = a.get("agent_id")
-                nm = str(a.get("name") or a.get("hostname") or aid or "").strip().lower()
-                picked = None
-                if nm in stem_map and stem_map[nm] not in used:
-                    picked = stem_map[nm]
-                else:
-                    ak = _proxy_machine_key(nm)
-                    if ak is not None and ak in key_map and key_map[ak] not in used:
-                        picked = key_map[ak]
-                if picked:
-                    used.add(picked)
-                    assigned_map[aid] = picked
+        if match_mode == "broadcast":
+            if all_files:
+                for a in agents:
+                    assigned_map[a.get("agent_id")] = all_files[0]
+        else:
+            # รอบที่ 1: จับคู่ตามชื่อเครื่อง (pc_01 <-> pc_01.txt หรือ pc_1 <-> pc_01.txt)
+            if match_mode != "seq_only":
+                stem_map = {os.path.splitext(f)[0].lower(): f for f in all_files}
+                key_map = {}
+                for f in all_files:
+                    k = _proxy_machine_key(f)
+                    if k is not None and k not in key_map:
+                        key_map[k] = f
+                for a in agents:
+                    aid = a.get("agent_id")
+                    nm = str(a.get("name") or a.get("hostname") or aid or "").strip().lower()
+                    picked = None
+                    if nm in stem_map and stem_map[nm] not in used:
+                        picked = stem_map[nm]
+                    else:
+                        ak = _proxy_machine_key(nm)
+                        if ak is not None and ak in key_map and key_map[ak] not in used:
+                            picked = key_map[ak]
+                    if picked:
+                        used.add(picked)
+                        assigned_map[aid] = picked
 
-        # รอบที่ 2: เครื่องที่ยังไม่จับคู่ หยิบไฟล์ที่เหลือเรียงตามลำดับ (ไม่ซ้ำเด็ดขาด)
-        if match_mode in ("name_then_seq", "seq_only"):
-            rem_files = [f for f in all_files if f not in used]
-            rem_idx = 0
-            for a in agents:
-                aid = a.get("agent_id")
-                if aid in assigned_map:
-                    continue
-                if rem_idx < len(rem_files):
-                    picked = rem_files[rem_idx]
-                    rem_idx += 1
-                    used.add(picked)
-                    assigned_map[aid] = picked
+            # รอบที่ 2: เครื่องที่ยังไม่จับคู่ หยิบไฟล์ที่เหลือเรียงตามลำดับ (ไม่ซ้ำเด็ดขาด)
+            if match_mode in ("name_then_seq", "seq_only"):
+                rem_files = [f for f in all_files if f not in used]
+                rem_idx = 0
+                for a in agents:
+                    aid = a.get("agent_id")
+                    if aid in assigned_map:
+                        continue
+                    if rem_idx < len(rem_files):
+                        picked = rem_files[rem_idx]
+                        rem_idx += 1
+                        used.add(picked)
+                        assigned_map[aid] = picked
 
         plan = {}
         assigned_cnt = 0
@@ -6440,7 +6454,7 @@ function openProxyDashboard() {
           <label style="display:flex; align-items:center; gap:6px; cursor:pointer">
             <input type="checkbox" id="pxReplace" checked> ♻️ ล้างไฟล์เก่าใน proxy_split ก่อนอัปโหลด
           </label>
-          <button class="btn" onclick="document.getElementById('pxSingleFile').click()" title="เลือก proxy.txt ไฟล์ใหญ่ไฟล์เดียว แล้วแบ่งให้แต่ละเครื่องอัตโนมัติ (ตัดซ้ำให้ด้วย)">✂️ แบ่งจาก proxy.txt ไฟล์เดียว (จำนวนเครื่อง: <span id="pxSplitNLabel">${Math.max(25, agents.length || 25)}</span>)</button>
+          <button class="btn" onclick="document.getElementById('pxSingleFile').click()" title="เลือก proxy.txt ไฟล์ใหญ่ไฟล์เดียว แล้วแบ่งให้แต่ละเครื่องอัตโนมัติ (ตัดซ้ำให้ด้วย)">✂️ แบ่งจาก proxy.txt ไฟล์เดียว (<span id="pxSplitNLabel">เครื่องละ 1000 IP</span>)</button>
           <input type="file" id="pxSingleFile" style="display:none" accept=".txt">
         </div>
       </div>
@@ -6450,14 +6464,18 @@ function openProxyDashboard() {
           <option value="name_then_seq">🎯 จับคู่ตามชื่อเครื่อง (pc_01 ↔ pc_01.txt) + ที่เหลือเรียงลำดับ</option>
           <option value="name_only">🎯 เฉพาะชื่อเครื่องตรงกันเท่านั้น</option>
           <option value="seq_only">🔢 เรียงตามลำดับเครื่อง ↔ ไฟล์</option>
+          <option value="broadcast">📢 ส่งเหมือนกันทุกเครื่อง (ใช้ไฟล์แรก → proxy.txt)</option>
         </select>
-        <label style="display:flex; align-items:center; gap:4px; font-size:12px" title="จำนวนไฟล์เมื่อใช้ปุ่มแบ่งจาก proxy.txt ไฟล์เดียว">
-          แบ่งเป็น <input type="number" id="pxSplitCount" min="1" max="500" value="${Math.max(25, agents.length || 25)}" style="width:60px; padding:4px 6px" oninput="const l=document.getElementById('pxSplitNLabel'); if(l) l.textContent=this.value;"> ไฟล์
-        </label>
+        <select class="btn project-select" id="pxSplitBy" onchange="pxUpdateSplitLabel()" title="รูปแบบการแบ่งเมื่อใช้ปุ่มแบ่งจาก proxy.txt ไฟล์เดียว">
+          <option value="per_ip">เครื่องละ (IP)</option>
+          <option value="count">แบ่งเป็น (ไฟล์)</option>
+        </select>
+        <input type="number" id="pxSplitVal" min="1" max="100000" value="1000" style="width:78px; padding:5px 8px" oninput="pxUpdateSplitLabel()" title="ใส่จำนวน IP ต่อเครื่อง (เช่น 1000) หรือจำนวนไฟล์">
         <button class="btn" onclick="pxTick(true)">☑️ ติ๊กทั้งหมด</button>
         <button class="btn" onclick="pxTick(false)">⬜ ไม่ติ๊ก</button>
         <button class="btn" onclick="pxDedupe()" title="ลบ proxy ที่ซ้ำกันข้ามไฟล์ใน proxy_split">🧹 ลบซ้ำข้ามไฟล์</button>
         <button class="btn btn-danger" onclick="pxClearSplit()" title="ลบไฟล์ทั้งหมดใน proxy_split บน server">🗑️ ล้าง proxy_split</button>
+        <button class="btn btn-danger" onclick="pxDeleteRemote()" title="ลบไฟล์ LGR\main\proxy.txt บนเครื่องที่ติ๊ก">🗑️ ลบ proxy.txt ปลายทาง (ที่ติ๊ก)</button>
         <button class="btn btn-primary" onclick="pxPush()">🚀 ส่ง proxy.txt ลง LGR\\main (ที่ติ๊ก)</button>
       </div>
     </div>
@@ -6522,19 +6540,79 @@ async function pxUploadFiles(fileList) {
   }
 }
 
+function pxUpdateSplitLabel() {
+  const by = (document.getElementById('pxSplitBy') || {}).value || 'per_ip';
+  const valEl = document.getElementById('pxSplitVal');
+  if (valEl && !valEl.dataset.userEdited) {
+    valEl.value = by === 'per_ip' ? 1000 : Math.max(25, (window._pxAgents || []).length || 25);
+  }
+  const v = parseInt((valEl || {}).value || '1000', 10) || 1000;
+  const lbl = document.getElementById('pxSplitNLabel');
+  if (lbl) lbl.textContent = by === 'per_ip' ? `เครื่องละ ${v} IP` : `${v} ไฟล์`;
+}
+
 async function pxUploadSingleSplit(file) {
   if (!file) return;
   const b64 = await readAsBase64(file);
-  const count = parseInt((document.getElementById('pxSplitCount') || {}).value || '25', 10) || 25;
+  const by = (document.getElementById('pxSplitBy') || {}).value || 'per_ip';
+  const val = parseInt((document.getElementById('pxSplitVal') || {}).value || '1000', 10) || 1000;
   const autoPush = !!(document.getElementById('pxAutoPush') || {}).checked;
+  const payload = { mode: 'split_single', content_b64: b64, prefix: 'pc_' };
+  if (by === 'per_ip') payload.per_machine = val;
+  else payload.count = val;
+  let info = null;
   await new Promise((resolve) => {
-    socket.once('proxy_info_result', (r) => { pxRenderInfo(r); resolve(r); });
-    socket.emit('proxy_upload_split', { mode: 'split_single', content_b64: b64, count, prefix: 'pc_' });
+    socket.once('proxy_info_result', (r) => { info = r; pxRenderInfo(r); resolve(r); });
+    socket.emit('proxy_upload_split', payload);
   });
-  toast(`แบ่งไฟล์ ${file.name} เป็น ${count} เครื่อง (ตัดซ้ำแล้ว)`, 'success');
+  const nFiles = (info && info.total_files) || 0;
+  toast(by === 'per_ip' ? `แบ่ง ${file.name} เครื่องละ ${val} IP ได้ ${nFiles} ไฟล์ (ตัดซ้ำแล้ว)` : `แบ่ง ${file.name} เป็น ${nFiles} ไฟล์ (ตัดซ้ำแล้ว)`, 'success');
   if (autoPush && (window._pxAgents || []).length) {
     await pxPush();
   }
+}
+
+async function pxDeleteRemote() {
+  const agents = window._pxAgents || [];
+  const pickedIdx = [...document.querySelectorAll('.px-chk')].filter(c => c.checked).map(c => +c.dataset.i);
+  if (!pickedIdx.length) { toast('ยังไม่ได้ติ๊กเครื่อง', 'error'); return; }
+  if (!confirm(`ลบไฟล์ LGR\\main\\proxy.txt ใน ${pickedIdx.length} เครื่อง?`)) return;
+
+  let delOk = 0, notFound = 0, errCnt = 0;
+  await pMap(pickedIdx, async (i) => {
+    const a = agents[i];
+    const cell = document.getElementById('px_st_' + i);
+    const badge = document.getElementById('px_m_' + i);
+    let base = buBasePath(a, 'main');
+    if (!base) {
+      for (const p of (a.allowed_paths || [])) {
+        if (String(p).toLowerCase().includes('main')) { base = String(p).replace(/[\\\/]+$/, ''); break; }
+      }
+    }
+    if (!base) {
+      errCnt++;
+      if (cell) cell.innerHTML = '<span style="color:var(--danger)">❌ ไม่พบโฟลเดอร์ main ใน allowed_paths</span>';
+      return;
+    }
+    const sep = base.includes('\\') ? '\\' : '/';
+    const target = base + sep + 'proxy.txt';
+    if (cell) cell.innerHTML = '⏳ กำลังลบ proxy.txt...';
+    const r = await agentCall(a.agent_id, 'request_delete_many', { paths: [target] });
+    if (r.deleted > 0) {
+      delOk++;
+      if (badge) badge.textContent = 'ลบแล้ว';
+      if (cell) cell.innerHTML = '<span style="color:var(--success)">🗑️ ลบ LGR\\main\\proxy.txt แล้ว</span>';
+    } else if ((r.errors || []).some(e => String(e).includes('ไม่พบ'))) {
+      notFound++;
+      if (badge) badge.textContent = 'ว่าง';
+      if (cell) cell.innerHTML = '<span style="color:var(--text-dim)">ℹ️ ไม่มี proxy.txt อยู่แล้ว</span>';
+    } else {
+      errCnt++;
+      const msg = (r.errors && r.errors[0]) || r.error || 'ลบไม่สำเร็จ';
+      if (cell) cell.innerHTML = `<span style="color:var(--danger)">❌ ${escHtml(msg)}</span>`;
+    }
+  });
+  toast(`ลบ proxy.txt ปลายทาง: ลบแล้ว ${delOk}, ไม่มีไฟล์ ${notFound}, ผิดพลาด ${errCnt}`, errCnt ? 'error' : 'success');
 }
 
 async function pxDedupe() {
