@@ -1677,9 +1677,12 @@ def handle_export_folder(req_id, data):
             pass
 
 
-def _reply_ids(req_id, folder):
+def _reply_ids(req_id, folder, recursive=False, exts=None):
     """สแกนโฟลเดอร์ folder แล้วส่งรายชื่อ id + full path จริงกลับ
        (ids = ชื่อโชว์บน dashboard, entries = path จริงไว้ใช้ลบแบบปกติ)
+
+    recursive=True: ไล่ os.walk ทะลุโฟลเดอร์ย่อย (เช่น input-id\\<โฟลเดอร์ครอป>\\*.xml)
+    exts=['.xml', ...]: กรองเฉพาะนามสกุลที่ขอ (lowercase, ขึ้นต้นด้วยจุด)
 
     LIMIT: ถ้าไฟล์เกิน 5000 -> truncate เหลือ 5000 + ส่ง 'truncated' flag
     เพราะ response > 1-2MB ทำให้ socket.io หลุดในระหว่างส่ง (TCP write block)
@@ -1690,21 +1693,35 @@ def _reply_ids(req_id, folder):
     entries = []
     truncated = False
     total_scanned = 0
+    ext_set = {e.lower() if e.startswith(".") else "." + e.lower()
+               for e in (exts or []) if str(e).strip()}
+
+    def _take(full, name, is_dir):
+        nonlocal truncated
+        if ext_set and (is_dir or os.path.splitext(name)[1].lower() not in ext_set):
+            return
+        if len(entries) >= MAX_IDS:
+            truncated = True
+            return
+        entries.append(full)
+        if name.startswith("."):
+            return
+        stem = name if is_dir else os.path.splitext(name)[0]
+        if stem:
+            ids.append(stem)
+
     if exists:
         try:
-            for name in sorted(os.listdir(folder)):
-                total_scanned += 1
-                full = os.path.join(folder, name)
-                if len(entries) < MAX_IDS:
-                    entries.append(full)
-                else:
-                    truncated = True
-                    continue
-                if name.startswith("."):
-                    continue
-                stem = name if os.path.isdir(full) else os.path.splitext(name)[0]
-                if stem:
-                    ids.append(stem)
+            if recursive:
+                for root, _dirs, files in os.walk(folder):
+                    for name in sorted(files):
+                        total_scanned += 1
+                        _take(os.path.join(root, name), name, False)
+            else:
+                for name in sorted(os.listdir(folder)):
+                    total_scanned += 1
+                    full = os.path.join(folder, name)
+                    _take(full, name, os.path.isdir(full))
         except Exception as e:
             send_response(req_id, {"error": str(e)})
             return
@@ -1925,14 +1942,19 @@ def handle_balance_push(req_id, data):
 
 
 def handle_list_ids(req_id, data):
-    """ดึงรายชื่อ id + path จริงในโฟลเดอร์ (dashboard=id-found, clear=input-id)"""
+    """ดึงรายชื่อ id + path จริงในโฟลเดอร์ (dashboard=id-found, clear=input-id)
+
+    recursive=True + exts=['.xml']: ให้ Dashboard input-id (Line Ranger) มองทะลุโฟลเดอร์
+    ย่อย (เช่น input-id\\<ไฟล์ที่ครอปไว้>\\*.xml) ได้โดยไม่กระทบจุดอื่นที่ใช้แบบเดิม"""
     subpath = data.get("subpath", "id-found")
     match = (data.get("base_match") or "").strip().lower()
+    recursive = bool(data.get("recursive"))
+    exts = data.get("exts") or []
 
     # cookie_id_path override ใช้เฉพาะ dashboard cookie-run (id-found) เท่านั้น
     # ห้ามไปทับตอนถาม input-id (clear) หรือเกมอื่น ไม่งั้น clear จะลบผิดโฟลเดอร์
     if COOKIE_ID_PATH and subpath == "id-found" and (not match or match == "cookie-run"):
-        _reply_ids(req_id, _norm_path(COOKIE_ID_PATH))
+        _reply_ids(req_id, _norm_path(COOKIE_ID_PATH), recursive=recursive, exts=exts)
         return
 
     base = _resolve_cookie_base(match)
@@ -1942,7 +1964,7 @@ def handle_list_ids(req_id, data):
                                "entries": [], "folder": "", "exists": False})
         return
 
-    _reply_ids(req_id, os.path.join(base, subpath))
+    _reply_ids(req_id, os.path.join(base, subpath), recursive=recursive, exts=exts)
 
 
 def handle_count_folder(req_id, data):

@@ -825,10 +825,15 @@ def handle_count_prefix_ids(data):
 
 @socketio.on("request_list_ids")
 def handle_list_ids(data):
-    """ขอให้เครื่องลูกดึงรายชื่อ id ในโฟลเดอร์ (เช่น cookie-run\\id-found)"""
+    """ขอให้เครื่องลูกดึงรายชื่อ id ในโฟลเดอร์ (เช่น cookie-run\\id-found)
+
+    recursive/exts: ส่งต่อให้ agent ไล่ทะลุโฟลเดอร์ย่อย + กรองนามสกุล
+    (rangerinput dashboard ใช้เพื่ออ่าน .xml ที่ครอปไว้ในโฟลเดอร์ย่อยของ input-id)"""
     req_id = send_to_agent(data["agent_id"], "list_ids", {
         "subpath": data.get("subpath", "id-found"),
         "base_match": data.get("base_match", "cookie-run"),
+        "recursive": bool(data.get("recursive")),
+        "exts": data.get("exts") or [],
     }, request.sid)
     if req_id:
         _emit_sent(req_id, data)
@@ -3451,7 +3456,7 @@ const FOLDER_DASH = {
   // input-id ของ Line Ranger — โชว์รวมอยู่ในหน้า Dashboard Backup ไม่มีหน้าของตัวเอง
   // มีไว้ให้ปุ่มแบ่งไฟล์/โหลด .zip ใช้ config ชุดเดียวกับ dashboard อื่น
   lgrinput: { subpath: 'input-id', base: 'main', title: '📥 input-id (Line Ranger)', label: 'input-id', reopen: 'openBackupRich' },
-  rangerinput: { subpath: 'input-id', base: 'main', title: '📥 Dashboard input-id (Line Ranger) — ไฟล์ .xml รายเครื่อง', label: 'input-id (.xml)', reopen: 'openRangerInputDashboard' },
+  rangerinput: { subpath: 'input-id', base: 'main', title: '📥 Dashboard input-id (Line Ranger) — ไฟล์ .xml รายเครื่อง', label: 'input-id (.xml)', reopen: 'openRangerInputDashboard', recursive: true, exts: ['.xml'] },
   nohero: { subpath: 'no-hero', base: 'pes', title: '🚫 Dashboard no-hero — ไฟล์ที่ไม่เจอฮีโร่ รายเครื่อง (PES)', label: 'no-hero', reopen: 'openNoHeroDashboard',
             moveTo: { subpath: 'check-coin', label: 'check-coin' } },
 };
@@ -3651,9 +3656,13 @@ function dlTick(okOf) {
   return (i, r) => dashLoaderTick(i, okOf ? okOf(r) : !(r && r.error));
 }
 
-function countFolderOnAgent(agentId, subpath, base) {
+function countFolderOnAgent(agentId, subpath, base, opts) {
   // 90 วิ: โฟลเดอร์ใหญ่ยังนับทัน · เครื่องที่ค้าง/ตายหลุดออกเองได้ ไม่ลากหน้าค้าง
-  return rpc(agentId, 'request_list_ids', { subpath: subpath, base_match: base }, 90000);
+  // opts.recursive + opts.exts: rangerinput ใช้เพื่อเห็น .xml ที่ครอปในโฟลเดอร์ย่อย
+  const payload = { subpath: subpath, base_match: base };
+  if (opts && opts.recursive) payload.recursive = true;
+  if (opts && opts.exts && opts.exts.length) payload.exts = opts.exts;
+  return rpc(agentId, 'request_list_ids', payload, 90000);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -4232,7 +4241,7 @@ async function openFolderDash(kind) {
 
   const perAgent = [];
   let total = 0, onlineCount = 0;
-  const fdRes = await pMap(agents, a => countFolderOnAgent(a.agent_id, cfg.filesub || cfg.subpath, cfg.base), null, dlTick());
+  const fdRes = await pMap(agents, a => countFolderOnAgent(a.agent_id, cfg.filesub || cfg.subpath, cfg.base, { recursive: cfg.recursive, exts: cfg.exts }), null, dlTick());
   agents.forEach((a, i) => {
     const name = a.name || a.hostname || a.agent_id;
     const ir = fdRes[i];
@@ -4668,10 +4677,13 @@ function fdExport(kind, forceMove) {
   const isSingleRanger = (kind === 'rangerid' && scope && scope !== 'ALL');
   const pcName = isSingleRanger ? _agentNameById(scope) : '';
   const safePc = isSingleRanger ? _safeZipName(pcName) : '';
+  // cfg.exts: rangerinput กรองเอาเฉพาะ .xml แม้โฟลเดอร์จะปนไฟล์อื่น/โฟลเดอร์ย่อย
+  const pats_re = (cfg.exts || []).map(e => (e.startsWith('.') ? '\\' + e : '\\.' + e) + '$');
   return rfRunExport({
     mode: 'flat', key: '', move: move,
     subpath: cfg.filesub || cfg.subpath, base: cfg.base,
     scope: scope,
+    pats_re: pats_re.length ? pats_re : undefined,
     label: isSingleRanger ? safePc : ((move ? 'move_' : '') + cfg.label),
     fileName: isSingleRanger ? (safePc + '.zip') : ((move ? 'move_' : '') + cfg.label + '.zip'),
     confirmText: isSingleRanger
