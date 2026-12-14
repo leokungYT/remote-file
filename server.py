@@ -834,6 +834,8 @@ def handle_list_ids(data):
         "base_match": data.get("base_match", "cookie-run"),
         "recursive": bool(data.get("recursive")),
         "exts": data.get("exts") or [],
+        # count_only: dashboard ที่ใช้แค่ตัวเลข ยิงด้วยโหมดนี้ไม่ติดเพดาน MAX_IDS=5000
+        "count_only": bool(data.get("count_only")),
     }, request.sid)
     if req_id:
         _emit_sent(req_id, data)
@@ -3460,7 +3462,7 @@ const FOLDER_DASH = {
   // input-id ของ Line Ranger — โชว์รวมอยู่ในหน้า Dashboard Backup ไม่มีหน้าของตัวเอง
   // มีไว้ให้ปุ่มแบ่งไฟล์/โหลด .zip ใช้ config ชุดเดียวกับ dashboard อื่น
   lgrinput: { subpath: 'input-id', base: 'main', title: '📥 input-id (Line Ranger)', label: 'input-id', reopen: 'openBackupRich' },
-  rangerinput: { subpath: 'input-id', base: 'main', title: '📥 Dashboard input-id (Line Ranger) — ไฟล์ .xml รายเครื่อง', label: 'input-id (.xml)', reopen: 'openRangerInputDashboard', recursive: true, exts: ['.xml'] },
+  rangerinput: { subpath: 'input-id', base: 'main', title: '📥 Dashboard input-id (Line Ranger) — ไฟล์ .xml รายเครื่อง', label: 'input-id (.xml)', reopen: 'openRangerInputDashboard', recursive: true, exts: ['.xml'], count_only: true },
   nohero: { subpath: 'no-hero', base: 'pes', title: '🚫 Dashboard no-hero — ไฟล์ที่ไม่เจอฮีโร่ รายเครื่อง (PES)', label: 'no-hero', reopen: 'openNoHeroDashboard',
             moveTo: { subpath: 'check-coin', label: 'check-coin' } },
 };
@@ -3663,9 +3665,11 @@ function dlTick(okOf) {
 function countFolderOnAgent(agentId, subpath, base, opts) {
   // 90 วิ: โฟลเดอร์ใหญ่ยังนับทัน · เครื่องที่ค้าง/ตายหลุดออกเองได้ ไม่ลากหน้าค้าง
   // opts.recursive + opts.exts: rangerinput ใช้เพื่อเห็น .xml ที่ครอปในโฟลเดอร์ย่อย
+  // opts.count_only: นับอย่างเดียว ไม่ส่ง entries กลับ → ไม่ติดเพดาน 5000
   const payload = { subpath: subpath, base_match: base };
   if (opts && opts.recursive) payload.recursive = true;
   if (opts && opts.exts && opts.exts.length) payload.exts = opts.exts;
+  if (opts && opts.count_only) payload.count_only = true;
   return rpc(agentId, 'request_list_ids', payload, 90000);
 }
 
@@ -4245,7 +4249,7 @@ async function openFolderDash(kind) {
 
   const perAgent = [];
   let total = 0, onlineCount = 0;
-  const fdRes = await pMap(agents, a => countFolderOnAgent(a.agent_id, cfg.filesub || cfg.subpath, cfg.base, { recursive: cfg.recursive, exts: cfg.exts }), null, dlTick());
+  const fdRes = await pMap(agents, a => countFolderOnAgent(a.agent_id, cfg.filesub || cfg.subpath, cfg.base, { recursive: cfg.recursive, exts: cfg.exts, count_only: cfg.count_only }), null, dlTick());
   agents.forEach((a, i) => {
     const name = a.name || a.hostname || a.agent_id;
     const ir = fdRes[i];

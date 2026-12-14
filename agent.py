@@ -1677,12 +1677,14 @@ def handle_export_folder(req_id, data):
             pass
 
 
-def _reply_ids(req_id, folder, recursive=False, exts=None):
+def _reply_ids(req_id, folder, recursive=False, exts=None, count_only=False):
     """สแกนโฟลเดอร์ folder แล้วส่งรายชื่อ id + full path จริงกลับ
        (ids = ชื่อโชว์บน dashboard, entries = path จริงไว้ใช้ลบแบบปกติ)
 
     recursive=True: ไล่ os.walk ทะลุโฟลเดอร์ย่อย (เช่น input-id\\<โฟลเดอร์ครอป>\\*.xml)
     exts=['.xml', ...]: กรองเฉพาะนามสกุลที่ขอ (lowercase, ขึ้นต้นด้วยจุด)
+    count_only=True: นับอย่างเดียว ไม่เก็บ ids/entries → ไม่ติดเพดาน MAX_IDS
+                     (dashboard ที่ใช้แค่ total ยิงด้วยโหมดนี้ได้ไม่ตัดเลข)
 
     LIMIT: ถ้าไฟล์เกิน 5000 -> truncate เหลือ 5000 + ส่ง 'truncated' flag
     เพราะ response > 1-2MB ทำให้ socket.io หลุดในระหว่างส่ง (TCP write block)
@@ -1693,12 +1695,16 @@ def _reply_ids(req_id, folder, recursive=False, exts=None):
     entries = []
     truncated = False
     total_scanned = 0
+    matched = 0            # ไฟล์ที่ผ่าน ext filter (ใช้ตอน count_only)
     ext_set = {e.lower() if e.startswith(".") else "." + e.lower()
                for e in (exts or []) if str(e).strip()}
 
     def _take(full, name, is_dir):
-        nonlocal truncated
+        nonlocal truncated, matched
         if ext_set and (is_dir or os.path.splitext(name)[1].lower() not in ext_set):
+            return
+        matched += 1
+        if count_only:
             return
         if len(entries) >= MAX_IDS:
             truncated = True
@@ -1727,7 +1733,11 @@ def _reply_ids(req_id, folder, recursive=False, exts=None):
             return
     # ถ้ามี exts กรอง: total ต้องสะท้อน "ไฟล์ที่ผ่านกรอง" (dashboard แสดงเลขนี้)
     # ไม่งั้น total_scanned จะรวมไฟล์ประเภทอื่น (.zip ฯลฯ) ติดเข้ามาด้วย
-    total_out = len(entries) if ext_set else total_scanned
+    # count_only: ใช้ matched ตรงๆ ไม่ติดเพดาน MAX_IDS
+    if count_only:
+        total_out = matched
+    else:
+        total_out = len(entries) if ext_set else total_scanned
     msg = f"  list_ids: {len(ids)} ids in {folder} (exists={exists})"
     if ext_set:
         msg += f" [exts={sorted(ext_set)} matched={len(entries)}/{total_scanned}]"
@@ -1981,11 +1991,13 @@ def handle_list_ids(req_id, data):
     match = (data.get("base_match") or "").strip().lower()
     recursive = bool(data.get("recursive"))
     exts = data.get("exts") or []
+    count_only = bool(data.get("count_only"))
 
     # cookie_id_path override ใช้เฉพาะ dashboard cookie-run (id-found) เท่านั้น
     # ห้ามไปทับตอนถาม input-id (clear) หรือเกมอื่น ไม่งั้น clear จะลบผิดโฟลเดอร์
     if COOKIE_ID_PATH and subpath == "id-found" and (not match or match == "cookie-run"):
-        _reply_ids(req_id, _norm_path(COOKIE_ID_PATH), recursive=recursive, exts=exts)
+        _reply_ids(req_id, _norm_path(COOKIE_ID_PATH),
+                   recursive=recursive, exts=exts, count_only=count_only)
         return
 
     base = _resolve_cookie_base(match)
@@ -1995,7 +2007,8 @@ def handle_list_ids(req_id, data):
                                "entries": [], "folder": "", "exists": False})
         return
 
-    _reply_ids(req_id, os.path.join(base, subpath), recursive=recursive, exts=exts)
+    _reply_ids(req_id, os.path.join(base, subpath),
+               recursive=recursive, exts=exts, count_only=count_only)
 
 
 def handle_count_folder(req_id, data):
