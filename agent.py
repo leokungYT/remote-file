@@ -1851,12 +1851,35 @@ def handle_balance_pull(req_id, data):
         subpath = (data.get("subpath") or "input-id").strip()
         count = int(data.get("count") or 0)
         job = "".join(ch for ch in str(data.get("job") or "") if ch.isalnum() or ch in "-_")
+        recursive = bool(data.get("recursive"))
+        ext_set = {e.lower() if str(e).startswith(".") else "." + str(e).lower()
+                   for e in (data.get("exts") or []) if str(e).strip()}
         folder = _resolve_input_folder(base, subpath)
         if not folder or not os.path.isdir(folder) or not job:
             send_response(req_id, {"error": f"ไม่พบโฟลเดอร์ {subpath} หรือไม่มี job"}); return
         try:
-            picks = [os.path.join(folder, f) for f in sorted(os.listdir(folder))
-                     if os.path.isfile(os.path.join(folder, f))][:max(0, count)]
+            picks = []
+            if recursive:
+                # os.walk ทะลุโฟลเดอร์ย่อย (เช่น input-id\<โฟลเดอร์ครอป>\*.xml)
+                for root, _dirs, files in os.walk(folder):
+                    for name in sorted(files):
+                        if ext_set and os.path.splitext(name)[1].lower() not in ext_set:
+                            continue
+                        picks.append(os.path.join(root, name))
+                        if len(picks) >= max(0, count):
+                            break
+                    if len(picks) >= max(0, count):
+                        break
+            else:
+                for f in sorted(os.listdir(folder)):
+                    full = os.path.join(folder, f)
+                    if not os.path.isfile(full):
+                        continue
+                    if ext_set and os.path.splitext(f)[1].lower() not in ext_set:
+                        continue
+                    picks.append(full)
+                    if len(picks) >= max(0, count):
+                        break
         except Exception as e:
             send_response(req_id, {"error": str(e)}); return
         if not picks:

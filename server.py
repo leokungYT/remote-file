@@ -1541,6 +1541,10 @@ def handle_request_balance(data):
         "subpath": data.get("subpath", "input-id"),
         "job": data.get("job"),
         "count": int(data.get("count") or 0),
+        # recursive/exts: ให้ pull ไล่ทะลุโฟลเดอร์ย่อยและเก็บเฉพาะนามสกุลที่ขอ
+        # (rangerinput: ไฟล์ .xml ซ้อนในโฟลเดอร์ย่อยของ input-id)
+        "recursive": bool(data.get("recursive")),
+        "exts": data.get("exts") or [],
     }
     req_id = send_to_agent(data.get("agent_id"), action, payload, request.sid)
     if req_id:
@@ -4631,7 +4635,8 @@ async function runBalance(kind) {
     setP(i, `[${i + 1}/${plan.moves.length}] ${m.fromName} → ${m.toName} (${m.count} ไฟล์)`);
     // 1) ต้นทาง: zip N ไฟล์ อัปขึ้น server แล้วลบต้นทาง
     const pull = await mcReq(m.fromId, 'request_balance',
-      { op: 'pull', job, count: m.count, base_match: cfg.base, subpath: cfg.filesub || cfg.subpath }, 600000);
+      { op: 'pull', job, count: m.count, base_match: cfg.base, subpath: cfg.filesub || cfg.subpath,
+        recursive: !!cfg.recursive, exts: cfg.exts || [] }, 600000);
     if (pull.error || !pull.success) { errs.push(`${m.fromName}: ${pull.error || 'pull ล้มเหลว'}`); continue; }
     const moved = pull.moved || 0;
     if (!moved) continue;
