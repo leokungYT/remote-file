@@ -1725,13 +1725,21 @@ def _reply_ids(req_id, folder, recursive=False, exts=None):
         except Exception as e:
             send_response(req_id, {"error": str(e)})
             return
+    # ถ้ามี exts กรอง: total ต้องสะท้อน "ไฟล์ที่ผ่านกรอง" (dashboard แสดงเลขนี้)
+    # ไม่งั้น total_scanned จะรวมไฟล์ประเภทอื่น (.zip ฯลฯ) ติดเข้ามาด้วย
+    total_out = len(entries) if ext_set else total_scanned
     msg = f"  list_ids: {len(ids)} ids in {folder} (exists={exists})"
+    if ext_set:
+        msg += f" [exts={sorted(ext_set)} matched={len(entries)}/{total_scanned}]"
+    if recursive:
+        msg += " [recursive]"
     if truncated:
         msg += f" [TRUNCATED from {total_scanned}]"
     logger.info(msg)
-    send_response(req_id, {"success": True, "ids": ids, "total": total_scanned,
+    send_response(req_id, {"success": True, "ids": ids, "total": total_out,
                            "entries": entries, "folder": folder, "exists": exists,
-                           "truncated": truncated, "sent_count": len(entries)})
+                           "truncated": truncated, "sent_count": len(entries),
+                           "scanned": total_scanned})
 
 
 def _resolve_game_base(match):
