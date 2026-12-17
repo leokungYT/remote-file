@@ -2917,7 +2917,7 @@ WEB_UI_HTML = r"""
     <button class="btn" onclick="quickArrangeAll()" title="เรียงหน้าต่าง MuMu ทุกเครื่อง — ค่าเริ่มต้นใช้ปุ่ม Arrange ของ MuMu เอง (เปลี่ยนเป็นตารางเองได้ในหน้า MuMu)">🔲 เรียงจอ</button>
     <button class="btn" onclick="quickMinimizeAll()" title="ย่อทุกหน้าต่างลง taskbar ทุกเครื่อง + ปิดหน้าต่าง Cloudflare WARP ลง tray (ไม่ตัด VPN)">🗕 พับทุกแอป</button>
     <button class="btn" onclick="openMumuCloneDashboard()">🧬 Clone MuMu</button>
-    <button class="btn" onclick="openRunFileDashboard()">▶️ รันไฟล์ .bat</button>
+    <button class="btn" onclick="openRunFileDashboard()">▶️ รันไฟล์ .bat/.exe</button>
     <button class="btn" onclick="openOneClickDashboard()" title="หยุดบอท → ปิด MuMu → เปิด MuMu ทุกจอ → รอบูต → รัน .bat — ทุกเครื่องที่ติ๊ก พร้อมกัน">🚀 One-click</button>
     <button class="btn" onclick="openBotUpdateDashboard()">⬆️ อัปเดตบอท (ติ๊กเลือกเครื่อง)</button>
     <button class="btn" onclick="openBotUpdateDashboard('lgr')" title="ดึงโค้ด Line Ranger ตัวล่าสุดจาก GitHub (leokungYT/main) มาทับโฟลเดอร์ main ของเครื่องที่ติ๊ก">🏹 อัปเดต LGR (ติ๊กเลือกเครื่อง)</button>
@@ -7779,7 +7779,7 @@ function openRunFileDashboard() {
 
   content.innerHTML = `
     <div class="toolbar">
-      <h2 style="flex:1; font-size:18px">▶️ รันไฟล์ .bat — กดทีเดียว ทุกเครื่องเปิดเอง</h2>
+      <h2 style="flex:1; font-size:18px">▶️ รันไฟล์ .bat / .exe — กดทีเดียว ทุกเครื่องเปิดเอง</h2>
       <button class="btn btn-primary" onclick="openRunFileDashboard()">🔄 รีเฟรช</button>
     </div>
     <div class="pick-panel" style="margin-bottom:14px">
@@ -7789,7 +7789,7 @@ function openRunFileDashboard() {
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
         <select id="runProject" class="btn project-select" style="${inputStyle}" onchange="runOnProjectChange()">${projOpts}</select>
         <input type="text" id="runFile" list="runFileList" class="dash-search" style="flex:1; min-width:200px"
-               placeholder="login.bat" value="${escAttr(cfg.name)}" oninput="runSaveCfg()">
+               placeholder="login.bat หรือ app.exe" value="${escAttr(cfg.name)}" oninput="runSaveCfg(); runHighlightChips()">
         <datalist id="runFileList"></datalist>
         <label style="display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; white-space:nowrap">
           <input type="checkbox" id="runHidden" ${cfg.hidden ? 'checked' : ''} style="width:auto; margin:0" onchange="runSaveCfg()"> ซ่อนหน้าต่าง
@@ -7803,8 +7803,9 @@ function openRunFileDashboard() {
         <button class="btn" onclick="runTickAll(false)">เอาออกทั้งหมด</button>
       </div>
       <div id="runFileHint" style="font-size:11px; color:var(--text-dim); margin-top:8px">
-        เครื่องลูกจะเปิดไฟล์เหมือนเราดับเบิลคลิกเอง (หน้าต่าง cmd โผล่ที่เครื่องนั้น) · รันได้เฉพาะ .bat .cmd .exe .py ในโฟลเดอร์โปรเจกต์เท่านั้น
+        เครื่องลูกจะเปิดไฟล์เหมือนเราดับเบิลคลิกเอง · รันได้เฉพาะ .bat .cmd .exe .py ในโฟลเดอร์โปรเจกต์เท่านั้น
       </div>
+      <div id="runFileChips" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; max-height:96px; overflow-y:auto"></div>
     </div>
     <div class="mumu-grid">${cards}</div>`;
 
@@ -7812,26 +7813,56 @@ function openRunFileDashboard() {
   runPollLoop(_runGen);
 }
 
+function runPickFile(name) {
+  const el = document.getElementById('runFile');
+  if (el) el.value = name;
+  runSaveCfg();
+  runHighlightChips();
+}
+
+function runHighlightChips() {
+  const cur = ((document.getElementById('runFile') || {}).value || '').trim().toLowerCase();
+  document.querySelectorAll('#runFileChips .run-file-chip').forEach(b => {
+    const on = (b.dataset.file || '').toLowerCase() === cur;
+    b.classList.toggle('btn-primary', on);
+  });
+}
+
 async function runLoadFiles() {
-  // ถามรายชื่อไฟล์จากเครื่องแรกที่ตอบได้ เอามาเป็นตัวเลือกในช่องกรอก (กรองเฉพาะ .bat / .cmd)
+  // ถามรายชื่อไฟล์จากเครื่องแรกที่ตอบได้ เอามาเป็นตัวเลือกในช่องกรอก (.exe ขึ้นก่อน ตามด้วย .bat / .cmd)
   const cfg = runCfg();
   const hint = document.getElementById('runFileHint');
+  const chips = document.getElementById('runFileChips');
+  if (chips) chips.innerHTML = '';
   for (const a of _runAgents) {
     const res = await mcReq(a.agent_id, 'request_run_file', { sub: 'list', base_match: cfg.base }, 20000);
     if (res.error || !res.files) continue;
-    const bats = res.files.filter(f => /\.(bat|cmd)$/i.test(f));
+    const files = res.files
+      .filter(f => /\.(bat|cmd|exe)$/i.test(f))
+      .sort((x, y) => (/\.exe$/i.test(y) - /\.exe$/i.test(x)) || x.localeCompare(y));
+    const exeCount = files.filter(f => /\.exe$/i.test(f)).length;
+    const batCount = files.length - exeCount;
     const dl = document.getElementById('runFileList');
-    if (dl) dl.innerHTML = bats.map(f => `<option value="${escAttr(f)}">`).join('');
+    if (dl) dl.innerHTML = files.map(f => `<option value="${escAttr(f)}">`).join('');
+    if (chips) {
+      chips.innerHTML = files.map(f => {
+        const isExe = /\.exe$/i.test(f);
+        const icon = isExe ? '⚙️' : '📄';
+        const style = isExe ? 'padding:4px 10px; font-size:12px; border-color:var(--accent)' : 'padding:4px 10px; font-size:12px';
+        return `<button type="button" class="btn run-file-chip" data-file="${escAttr(f)}" style="${style}" onclick="runPickFile('${escAttr(f)}')">${icon} ${escHtml(f)}</button>`;
+      }).join('');
+      runHighlightChips();
+    }
     if (hint) {
-      if (bats.length) {
-        hint.innerHTML = `พบไฟล์ .bat ที่รันได้ ${bats.length} ไฟล์ ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> (จากเครื่อง ${escHtml(a.name || a.hostname || a.agent_id)}) — กดที่ช่องกรอกเพื่อเลือก`;
+      if (files.length) {
+        hint.innerHTML = `พบไฟล์ที่รันได้ ${files.length} ไฟล์ (.exe ${exeCount} · .bat/.cmd ${batCount}) ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> (จากเครื่อง ${escHtml(a.name || a.hostname || a.agent_id)}) — กดปุ่มด้านล่างหรือช่องกรอกเพื่อเลือก`;
       } else {
-        hint.innerHTML = `<span style="color:var(--warning)">ไม่มีไฟล์ .bat ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> — พิมพ์ชื่อไฟล์เองได้</span>`;
+        hint.innerHTML = `<span style="color:var(--warning)">ไม่มีไฟล์ .bat / .exe ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> — พิมพ์ชื่อไฟล์เองได้</span>`;
       }
     }
     return;
   }
-  if (hint) hint.innerHTML = '<span style="color:var(--warning)">ยังดึงรายชื่อไฟล์จากเครื่องลูกไม่ได้ — พิมพ์ชื่อไฟล์เองได้เลย เช่น login.bat</span>';
+  if (hint) hint.innerHTML = '<span style="color:var(--warning)">ยังดึงรายชื่อไฟล์จากเครื่องลูกไม่ได้ — พิมพ์ชื่อไฟล์เองได้เลย เช่น login.bat หรือ app.exe</span>';
 }
 
 async function runPollLoop(gen) {
