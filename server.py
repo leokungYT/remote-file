@@ -7442,12 +7442,13 @@ function openOneClickDashboard() {
         <span style="font-size:13px; white-space:nowrap">5️⃣ รันไฟล์</span>
         <select id="ocProject" class="btn project-select" style="${inputStyle}" onchange="ocOnProjectChange()">${projOpts}</select>
         <input type="text" id="ocFile" list="ocFileList" class="dash-search" style="flex:1; min-width:200px"
-               placeholder="login.bat" value="${escAttr(cfg.name)}" oninput="ocSaveCfg()">
+               placeholder="login.bat หรือ app.exe" value="${escAttr(cfg.name)}" oninput="ocSaveCfg(); ocHighlightChips()">
         <datalist id="ocFileList"></datalist>
-        ${chk('ocHidden', cfg.hidden, 'ซ่อนหน้าต่าง', 'รัน .bat แบบไม่โชว์หน้าต่าง cmd ที่เครื่องลูก')}
+        ${chk('ocHidden', cfg.hidden, 'ซ่อนหน้าต่าง', 'รัน .bat / .exe แบบไม่โชว์หน้าต่าง cmd ที่เครื่องลูก')}
       </div>
       <div id="ocScreensHint" style="font-size:11px; margin-top:8px">${ocScreensText(cfg.screens).html}</div>
       <div id="ocFileHint" style="font-size:11px; color:var(--text-dim); margin-top:4px">⏳ กำลังดึงรายชื่อไฟล์...</div>
+      <div id="ocFileChips" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; max-height:96px; overflow-y:auto"></div>
       <div class="pick-head" style="margin:12px 0 0">
         <button class="btn btn-primary" id="ocGoBtn" onclick="ocRunAll()">🚀 เริ่ม One-click (เครื่องที่ติ๊ก)</button>
         <button class="btn" id="ocUpdBtn" onclick="ocUpdateAgents()"
@@ -7476,19 +7477,100 @@ function openOneClickDashboard() {
   ocLoadFiles();
 }
 
-async function ocLoadFiles() {
-  // รายชื่อไฟล์ .bat ในโฟลเดอร์โปรเจกต์ จากเครื่องแรกที่ตอบ (เหมือนหน้ารันไฟล์)
-  const cfg = ocCfg();
-  const hint = document.getElementById('ocFileHint');
-  for (const a of _ocAgents) {
-    const res = await mcReq(a.agent_id, 'request_run_file', { sub: 'list', base_match: cfg.base }, 20000);
-    if (res.error || !res.files) continue;
-    const dl = document.getElementById('ocFileList');
-    if (dl) dl.innerHTML = res.files.map(f => `<option value="${escAttr(f)}">`).join('');
-    if (hint) hint.innerHTML = `ไฟล์ที่รันได้ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code>: ${res.files.length} ไฟล์ (จากเครื่อง ${escHtml(a.name || a.hostname || a.agent_id)}) — กดที่ช่องกรอกเพื่อเลือก`;
-    return;
+let _runListGen = 0;
+
+function _renderRunnableChips(opts, allFiles, basePath, okCount, totalCount) {
+  const sorted = [...allFiles].sort((x, y) => {
+    const rx = /\.exe$/i.test(x) ? 0 : /\.(bat|cmd)$/i.test(x) ? 1 : 2;
+    const ry = /\.exe$/i.test(y) ? 0 : /\.(bat|cmd)$/i.test(y) ? 1 : 2;
+    return (rx - ry) || x.localeCompare(y);
+  });
+  const chipFiles = sorted.filter(f => /\.(bat|cmd|exe)$/i.test(f));
+  const dlFiles = opts.includePyInList ? sorted : chipFiles;
+  const exeCount = chipFiles.filter(f => /\.exe$/i.test(f)).length;
+  const batCount = chipFiles.length - exeCount;
+
+  const dl = document.getElementById(opts.listId);
+  if (dl) dl.innerHTML = dlFiles.map(f => `<option value="${escAttr(f)}">`).join('');
+
+  const chips = document.getElementById(opts.chipsId);
+  if (chips) {
+    chips.innerHTML = chipFiles.map(f => {
+      const isExe = /\.exe$/i.test(f);
+      const icon = isExe ? '⚙️' : '📄';
+      const style = isExe ? 'padding:4px 10px; font-size:12px; border-color:var(--accent)' : 'padding:4px 10px; font-size:12px';
+      return `<button type="button" class="btn run-file-chip" data-file="${escAttr(f)}" style="${style}" onclick="${opts.pickFn}('${escAttr(f)}')">${icon} ${escHtml(f)}</button>`;
+    }).join('');
+    if (opts.highlightFn) opts.highlightFn();
   }
-  if (hint) hint.innerHTML = '<span style="color:var(--warning)">ดึงรายชื่อไฟล์ไม่ได้ — พิมพ์ชื่อไฟล์เอง เช่น login.bat</span>';
+
+  const hint = document.getElementById(opts.hintId);
+  if (hint) {
+    if (chipFiles.length) {
+      hint.innerHTML = `พบไฟล์ที่รันได้ ${chipFiles.length} ไฟล์ (.exe ${exeCount} · .bat/.cmd ${batCount}) ในโฟลเดอร์ <code>${escHtml(basePath || opts.base)}</code> (รวมจาก ${okCount}/${totalCount} เครื่อง) — กดปุ่มด้านล่างหรือช่องกรอกเพื่อเลือก`;
+    } else if (okCount > 0) {
+      hint.innerHTML = `<span style="color:var(--warning)">ไม่มีไฟล์ .bat / .exe ในโฟลเดอร์ <code>${escHtml(basePath || opts.base)}</code> (ตรวจแล้ว ${okCount}/${totalCount} เครื่อง) — พิมพ์ชื่อไฟล์เองได้</span>`;
+    }
+  }
+}
+
+async function _loadRunnableFiles(opts) {
+  const gen = ++_runListGen;
+  const agents = opts.agents || [];
+  const hint = document.getElementById(opts.hintId);
+  const chips = document.getElementById(opts.chipsId);
+  if (chips) chips.innerHTML = '';
+  if (hint) hint.innerHTML = '⏳ กำลังดึงรายชื่อไฟล์ .exe / .bat จากเครื่องลูก...';
+
+  const seen = new Set();
+  let basePath = '';
+  let okCount = 0;
+
+  await Promise.allSettled(agents.map(async (a) => {
+    const res = await mcReq(a.agent_id, 'request_run_file', { sub: 'list', base_match: opts.base }, 10000);
+    if (gen !== _runListGen) return;
+    if (!res || res.error || !Array.isArray(res.files)) return;
+    okCount++;
+    if (!basePath && res.base) basePath = res.base;
+    let changed = (okCount === 1);
+    for (const f of res.files) {
+      if (!seen.has(f)) { seen.add(f); changed = true; }
+    }
+    if (changed || okCount === agents.length) {
+      _renderRunnableChips(opts, seen, basePath, okCount, agents.length);
+    }
+  }));
+
+  if (gen !== _runListGen) return;
+  if (okCount === 0) {
+    if (hint) hint.innerHTML = '<span style="color:var(--warning)">ยังดึงรายชื่อไฟล์จากเครื่องลูกไม่ได้ — พิมพ์ชื่อไฟล์เองได้เลย เช่น login.bat หรือ app.exe</span>';
+  } else {
+    _renderRunnableChips(opts, seen, basePath, okCount, agents.length);
+  }
+}
+
+function ocPickFile(name) {
+  const el = document.getElementById('ocFile');
+  if (el) el.value = name;
+  ocSaveCfg();
+  ocHighlightChips();
+}
+
+function ocHighlightChips() {
+  const cur = ((document.getElementById('ocFile') || {}).value || '').trim().toLowerCase();
+  document.querySelectorAll('#ocFileChips .run-file-chip').forEach(b => {
+    const on = (b.dataset.file || '').toLowerCase() === cur;
+    b.classList.toggle('btn-primary', on);
+  });
+}
+
+async function ocLoadFiles() {
+  const cfg = ocCfg();
+  return _loadRunnableFiles({
+    agents: _ocAgents, base: cfg.base,
+    listId: 'ocFileList', chipsId: 'ocFileChips', hintId: 'ocFileHint',
+    pickFn: 'ocPickFile', highlightFn: ocHighlightChips, includePyInList: true,
+  });
 }
 
 // ทำ one-click ให้เครื่องเดียว คืน true = ครบทุกขั้น
@@ -7829,40 +7911,12 @@ function runHighlightChips() {
 }
 
 async function runLoadFiles() {
-  // ถามรายชื่อไฟล์จากเครื่องแรกที่ตอบได้ เอามาเป็นตัวเลือกในช่องกรอก (.exe ขึ้นก่อน ตามด้วย .bat / .cmd)
   const cfg = runCfg();
-  const hint = document.getElementById('runFileHint');
-  const chips = document.getElementById('runFileChips');
-  if (chips) chips.innerHTML = '';
-  for (const a of _runAgents) {
-    const res = await mcReq(a.agent_id, 'request_run_file', { sub: 'list', base_match: cfg.base }, 20000);
-    if (res.error || !res.files) continue;
-    const files = res.files
-      .filter(f => /\.(bat|cmd|exe)$/i.test(f))
-      .sort((x, y) => (/\.exe$/i.test(y) - /\.exe$/i.test(x)) || x.localeCompare(y));
-    const exeCount = files.filter(f => /\.exe$/i.test(f)).length;
-    const batCount = files.length - exeCount;
-    const dl = document.getElementById('runFileList');
-    if (dl) dl.innerHTML = files.map(f => `<option value="${escAttr(f)}">`).join('');
-    if (chips) {
-      chips.innerHTML = files.map(f => {
-        const isExe = /\.exe$/i.test(f);
-        const icon = isExe ? '⚙️' : '📄';
-        const style = isExe ? 'padding:4px 10px; font-size:12px; border-color:var(--accent)' : 'padding:4px 10px; font-size:12px';
-        return `<button type="button" class="btn run-file-chip" data-file="${escAttr(f)}" style="${style}" onclick="runPickFile('${escAttr(f)}')">${icon} ${escHtml(f)}</button>`;
-      }).join('');
-      runHighlightChips();
-    }
-    if (hint) {
-      if (files.length) {
-        hint.innerHTML = `พบไฟล์ที่รันได้ ${files.length} ไฟล์ (.exe ${exeCount} · .bat/.cmd ${batCount}) ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> (จากเครื่อง ${escHtml(a.name || a.hostname || a.agent_id)}) — กดปุ่มด้านล่างหรือช่องกรอกเพื่อเลือก`;
-      } else {
-        hint.innerHTML = `<span style="color:var(--warning)">ไม่มีไฟล์ .bat / .exe ในโฟลเดอร์ <code>${escHtml(res.base || cfg.base)}</code> — พิมพ์ชื่อไฟล์เองได้</span>`;
-      }
-    }
-    return;
-  }
-  if (hint) hint.innerHTML = '<span style="color:var(--warning)">ยังดึงรายชื่อไฟล์จากเครื่องลูกไม่ได้ — พิมพ์ชื่อไฟล์เองได้เลย เช่น login.bat หรือ app.exe</span>';
+  return _loadRunnableFiles({
+    agents: _runAgents, base: cfg.base,
+    listId: 'runFileList', chipsId: 'runFileChips', hintId: 'runFileHint',
+    pickFn: 'runPickFile', highlightFn: runHighlightChips, includePyInList: false,
+  });
 }
 
 async function runPollLoop(gen) {
